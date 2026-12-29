@@ -187,7 +187,7 @@ Future architecture branches:
 
 - **Landing / identity** — this README
 - **Platform contract** (locked pillars, layers, versioning, build) — `docs/platform.md`
-- **Language spec** — `docs/spec/` (`core/lang.md` is core syntax; lib and api are the rest of the language)
+- **Language spec** — `docs/spec/` (`core/lang.md` is core syntax, and `core/grammar.md` is the exact grammar; lib and api are the rest of the language)
 
 ---
 

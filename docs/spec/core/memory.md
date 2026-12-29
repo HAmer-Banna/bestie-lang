@@ -1542,7 +1542,7 @@ fun ok(p: Point) {
 Collections own their elements **only if element type is `own T`**.
 
 ```bestie
-List<own User> users
+val own users: List<own User> = {}
 ```
 
 * `users.freeDeep()` frees all users

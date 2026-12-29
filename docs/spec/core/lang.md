@@ -1499,6 +1499,8 @@ for (path in paths) {
 * Braces required for multi-line bodies
 * Formatting enforced by tool, not compiler
 
+The complete syntax is in one place in `grammar.md`, with a list of the spots that are still open.
+
 ---
 
 ## 15. Operators

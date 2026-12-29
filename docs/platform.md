@@ -111,7 +111,7 @@ Each layer has **different stability, responsibility, and evolution rules**.
 ## 1. Core Language (`core`)
 
 **Components included:**
-`lang.md`, `types.md`, `fp.md`, `oop.md`, `memory.md`, `memory-layout.md`, `absence.md`, `immutability.md`, `constants.md`, `modules-and-packaging.md`, `exceptions.md`, `concurrency.md`, `annotations.md`, `metaprogramming.md`, `freestanding.md`.
+`lang.md`, `grammar.md`, `types.md`, `fp.md`, `oop.md`, `memory.md`, `memory-layout.md`, `absence.md`, `immutability.md`, `constants.md`, `modules-and-packaging.md`, `exceptions.md`, `concurrency.md`, `annotations.md`, `metaprogramming.md`, `freestanding.md`.
 
 ### Properties
 

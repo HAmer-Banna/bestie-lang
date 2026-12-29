@@ -309,7 +309,7 @@ protocol Indexable<I, T> {
 }
 
 protocol IndexAssignable<I, T> {
-    fun set(index: I, val: T)   // a[i] = v
+    fun set(index: I, value: T) // a[i] = v
 }
 
 protocol IndexPlace<I, T> {

@@ -414,7 +414,7 @@ HTTP/2 carries many requests on one connection at the same time, in binary frame
 ```bestie
 // `tls` stands for a package; its names are only an example
 val own secure = try tls.accept(move sock, tlsConfig.address())
-val version = if (secure.protocol() == "h2") HttpVersion.Http2 else HttpVersion.Http11
+val version = if (secure.agreedProtocol() == "h2") HttpVersion.Http2 else HttpVersion.Http11
 val own conn = serverConnection(move secure, version)
 ```
 

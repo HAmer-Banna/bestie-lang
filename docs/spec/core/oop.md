@@ -1021,7 +1021,7 @@ class Circle ext Shape {
     radius: int
 
     init(color: str, radius: int): ! ShapeError {
-        if radius <= 0 { return ShapeError.BadRadius }   // prologue: validate before building the base
+        if (radius <= 0) { return ShapeError.BadRadius }   // prologue: validate before building the base
         super.init(color.toStr())              // our own copy of the text; ends the prologue; base now initialized
         this.radius = radius                   // derived fields follow
     }
@@ -1134,7 +1134,7 @@ class Connection {
     port: int
 
     init(host: str, port: int): ! ConnectionError {
-        if port > 65535 { return ConnectionError.PortOutOfRange }
+        if (port > 65535) { return ConnectionError.PortOutOfRange }
         this.host = host.toStr()        // copy the text only once the input is valid
         this.port = port
     }
@@ -1214,14 +1214,14 @@ Inner classes have no implicit reference to the outer instance (see section 8). 
 ```bestie
 class Outer {
     class Inner {
-        val: int
-        init(val: int) { this.val = val }
+        size: int
+        init(size: int) { this.size = size }
     }
 
     inner: Inner
 
     init() {
-        this.inner = Inner.new(val: 42)    // outer explicitly constructs inner
+        this.inner = Inner.new(size: 42)   // outer explicitly constructs inner
     }
 }
 ```

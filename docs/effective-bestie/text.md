@@ -62,7 +62,7 @@ Text that is built only to be passed on needs no name. The compiler frees it at 
 
 ```bestie
 log("user ${id} signed in")
-if (ext.toLower() == "png") { … }
+if (suffix.toLower() == "png") { … }
 ```
 
 You cannot keep a view of it, because it is gone after the line:

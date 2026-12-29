@@ -429,7 +429,7 @@ New text is often needed only while one call runs. No name holds it, so nobody c
 ```bestie
 println("Hello ${name}")
 log(user.id.toStr())
-if (ext.toLower() == "png") { … }
+if (suffix.toLower() == "png") { … }
 ```
 
 **The compiler frees it.** When an `own str` is produced as an argument, a receiver, or an operand, and is only viewed there, it is freed as soon as the statement ends, on every path, including an early return through `try`. In the condition of an `if` or a `while`, and in the subject of a `switch`, that is when the condition has been decided.
