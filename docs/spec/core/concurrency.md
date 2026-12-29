@@ -45,7 +45,9 @@ Cooperative fibers, channels, atomics, and locks live in **`bestie.lib.concurren
 ```bestie
 fun <F impl fn() -> void> new(own body: F): own thread     // the body is a generic callable (fp.md §6.5)
 
-val t = thread.new(() => work())
+val own t = thread.new(() => work())
+t.join()                                                    // wait for it
+thread.new(() => work()).detach()                           // or let it run on its own
 ```
 
 The body is moved into the new thread whole — the lambda's captures travel with it, and nothing is shared that the capture list does not name. A capture list is therefore the thread's entire inbound interface.
@@ -54,12 +56,24 @@ The body is moved into the new thread whole — the lambda's captures travel wit
 
 | Method                 | Description                                               |
 | ---------------------- | --------------------------------------------------------- |
-| `join()`               | Waits until the thread finishes                           |
+| `join(own this)`       | Waits until the thread finishes, and ends the handle      |
+| `detach(own this)`     | Lets the thread run on its own, and ends the handle       |
 | `isAlive(): bool`      | Checks if the thread is still running                     |
 | `id(): int`            | Returns thread identifier                                 |
-| `interrupt()`          | Signals cancellation — must be handled explicitly in body |
+| `interrupt()`          | Asks the thread to stop. A wait in `bestie.api` that it is in ends with `Interrupted`; the body decides what follows |
 
-This is the whole core surface: **spawn, observe, join, signal**. Scheduling policy — priority, affinity, stack size, naming — is platform-specific and lives in `bestie.api.os`, which is the layer allowed to track what each OS actually offers. `interrupt()` stays because it is the primitive `bestie.lib.concurrency`'s `CancellationToken` is built on.
+**A thread is joined or detached, exactly once.** `thread.new` returns an `own thread`, and `join` and `detach` are the two consuming methods that discharge it (`oop.md` §9.1.1). A `thread` has no `free()`, because freeing the handle would not say what becomes of the thread. A forgotten thread is therefore a leak error at compile time, and joining twice is a double-free error:
+
+```bestie
+val own t = thread.new([p = buf.address()]() => fill(p))
+defer t.join()             // joined on every path, before buf goes out of scope
+try prepare()
+```
+
+* Join a thread that uses anything of yours by address. The wait is what keeps the address valid.
+* Detach a thread only when it owns everything it uses. It can no longer be interrupted or waited for, and it ends with the process if `main` returns first.
+
+This is the whole core surface: **spawn, observe, join or detach, signal**. Scheduling policy — priority, affinity, stack size, naming — is platform-specific and lives in `bestie.api.os`, which is the layer allowed to track what each OS actually offers. `interrupt()` stays because it is the primitive `bestie.lib.concurrency`'s `CancellationToken` is built on.
 
 ---
 
@@ -75,7 +89,7 @@ This is the whole core surface: **spawn, observe, join, signal**. Scheduling pol
 ```bestie
 thread.new()      // ❌ forbidden
 thread.init()     // ❌ forbidden
-thread.new(...)    // ✅
+thread.new(...)    // ✅ gives an own thread
 ```
 
 No inheritance, reflection, or dynamic creation is allowed for the core thread type.
@@ -96,11 +110,11 @@ A thread body sees only its parameters, module-level bindings, and its captures 
 
 ```bestie
 val own u = User.new()
-thread.new(() => use(u))    // ❌ compile error: u is not captured
-thread.new([u]() => use(u)) // ❌ compile error: User is a class — not copyable
+thread.new(() => use(u)).detach()         // ❌ compile error: u is not captured
+thread.new([u]() => use(u)).detach()      // ❌ compile error: User is a class — not copyable
 
 val part = xs[0..100]
-thread.new([part]() => use(part)) // ❌ compile error: a slice cannot be kept by a thread
+thread.new([part]() => use(part)).detach() // ❌ compile error: a slice cannot be kept by a thread
 ```
 
 The last case follows from the view rules (`types.md` §6): `thread.new` keeps its body, and the thread may outlive `xs`. A call that **waits** for its tasks before it returns has no such problem, so `WorkerPool.join` accepts tasks that capture slices (`lib/concurrency.md` §9).
@@ -111,7 +125,7 @@ Ownership is moved into a thread with a move capture. The source binding becomes
 
 ```bestie
 val own u = User.new()
-thread.new([move u]() => use(u))   // ✅
+thread.new([move u]() => use(u)).detach()   // ✅ the thread owns u and frees it
 
 use(u)    // ❌ compile error: moved value
 ```
@@ -128,7 +142,7 @@ Safe to copy into a thread — every copy is independent:
 
 ```bestie
 val cfg = Config.new(...)                        // Config is a data class with no own fields ✅
-thread.new([cfg]() => read(cfg))                 // ✅ copied
+thread.new([cfg]() => read(cfg)).detach()        // ✅ copied
 ```
 
 Race-free to share **by address** — no thread can write through any path:
@@ -140,7 +154,9 @@ Race-free to share **by address** — no thread can write through any path:
 val own ls = List<int>.new()
 ls.add(1)
 val own frozen = move ls.freeze()                       // List<int>.immutable
-thread.new([xs = frozen.address()]() => process(xs))    // ✅ shared read-only; frozen must outlive the thread
+val own t = thread.new([xs = frozen.address()]() => process(xs))   // ✅ shared read-only
+t.join()                                                // frozen must outlive the thread
+frozen.free()
 ```
 
 `freeze()` is the bridge: it consumes ownership, so after the `move` there is no mutable path left to that storage. Sharing the address of a **mutable** collection is allowed — a `ptr<T>` may cross threads — but its races are the programmer's, exactly as in C (§5). To give a thread a mutable collection outright, move it: `[move ls]`.
@@ -172,7 +188,7 @@ A panic represents a violated invariant — the program is in an invalid state. 
 There is no mechanism to catch or isolate a thread panic at the core level.
 
 ```bestie
-val t = thread.new(() => {
+val own t = thread.new(() => {
     panic("something is wrong")   // entire program terminates
 })
 t.join()
@@ -183,7 +199,7 @@ t.join()
 Core thread bodies return `void`. There is no return value from a thread at the core level.
 
 ```bestie
-thread.new(() => doWork())       // void body — a generic callable F impl fn() -> void
+thread.new(() => doWork()).detach()   // void body — a generic callable F impl fn() -> void
 ```
 
 ### Communicating Results and Errors
@@ -193,8 +209,9 @@ To get results or typed errors (`!`) back from a worker thread, use **channels**
 ```bestie
 import bestie.lib.concurrency.Channel
 
-val ch = Channel<int ! WorkError>.new(1)
-val t = thread.new([c = ch.address()]() => {     // shared: the parent receives on the same channel
+val own ch = Channel<int ! WorkError>.new(1)
+defer ch.free()
+val own t = thread.new([c = ch.address()]() => {     // shared: the parent receives on the same channel
     c.val.send(compute()) catch |e| { }          // sends the value or the error; fails only if closed
 })
 t.join()                                         // capacity 1: the send never waits
@@ -218,8 +235,8 @@ This keeps the core minimal and the result-passing pattern explicit.
 A `threadlocal` declaration gives each OS thread its **own independent copy** of the variable. Access is direct, with no `.get()`, `.set()`, or any other wrapper indirection.
 
 ```bestie
-threadlocal val requestId: str = ""
 threadlocal var callDepth: int = 0
+threadlocal var lastError: int32 = 0
 ```
 
 ### 7.1 Usage
@@ -241,23 +258,23 @@ There is no ceremony. `counter` is a variable. The compiler routes reads and wri
 * Each `thread` gets its **own independent copy**, initialized from the declared initializer
 * Fibers from `bestie.lib.concurrency` share the copy of the OS thread they run on
 * Initialization is **per-thread at first access** (lazy, but compile-time lowered to a TLS slot — no heap allocation)
-* The initializer expression must be a **compile-time constant** or a pure function of compile-time constants
+* The initializer must be a **constant expression**, as for a module-level `val` (`lang.md` §4.2)
 * Copies are independent — writes in one thread are invisible to others
 
 ### 7.3 Scope
 
 `threadlocal` is allowed at:
 
-* **Module level** (top-level declaration)
+* **Module level** (top-level declaration). It is the one place a `var` of Bestie's own may appear there, because no two threads share it (`lang.md` §4.3)
 * **Function level** (static local — initialized once per thread, not once per call)
 
 `threadlocal` inside a regular expression or block (non-static context) is a **compile-time error**.
 
 ### 7.4 Rules
 
-* `threadlocal val` — immutable per-thread binding (the value is constant for that thread's lifetime)
-* `threadlocal var` — mutable per-thread binding
-* The initializer must be compile-time constant
+* `threadlocal var` — mutable per-thread binding. This is the form to use
+* `threadlocal val` is a compile-time error: its value would be the same constant in every thread, which is what `const` is for
+* The type may not own anything, because nothing runs at the end of a thread to free it
 * No sharing across threads — compiler enforces this for `own` values
 * `ptr` into a `threadlocal` from another thread is legal but programmer-responsibility (same as all `ptr` use)
 * No runtime overhead beyond the platform TLS mechanism (hardware register + offset on x86_64/arm64)

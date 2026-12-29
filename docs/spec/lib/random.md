@@ -13,7 +13,7 @@ Bestie randomness is:
 * **Explicit** — every generator is an instance; there is no hidden global RNG
 * **Deterministic** — a seed fully determines the sequence
 * **Reproducible** — the same seed yields the same output everywhere
-* **Allocation-free** — generator state is small and stack-friendly
+* **Allocation-free in use** — making a generator allocates one small object; drawing from it allocates nothing
 
 ---
 
@@ -60,7 +60,7 @@ A PRNG *mutates* its internal state on every draw. That mutation is the whole po
 **Why distributions are `value class`:**
 `UniformInt` and `UniformFloat` hold only their immutable bounds. They carry no draw state; all state lives in the `Rng` passed to them. They are pure, copyable, and heap-free.
 
-**Field ownership:** No field in this module carries an `own` or `ref` qualifier. Generator state is composed of primitive integers; seeds and distribution bounds are value types. There is no heap allocation anywhere in this library.
+**Field ownership:** No field in this module carries an `own` or `ref` qualifier. Generator state is composed of primitive integers; seeds and distribution bounds are value types. The only allocation in this library is the `.new` or `copy()` of a generator, which makes one object of a few words. A program that wants many streams creates the generators once and keeps them.
 
 ---
 
@@ -115,14 +115,12 @@ Seed.new(0xCAFEBABE)
 A small, fast, statistically strong generator (PCG family). The recommended default.
 
 ```bestie
-class Pcg32 {
+class Pcg32 impl Rng {
     public init(seed: Seed)
     fun nextBits32(): uint32
     fun nextBits64(): uint64
-    fun copy(): Pcg32          // explicit stream fork
+    fun copy(): own Pcg32      // explicit stream fork
 }
-
-impl Rng for Pcg32
 ```
 
 Construction is a plain `.new`. The argument's type, `Seed`, already says what it is, so the constructor needs no name of its own (`core/oop.md` §11.12):
@@ -142,14 +140,12 @@ val own rng = Pcg32.new(Seed.new(0xCAFEBABE))
 A larger-state generator for callers who want a longer period.
 
 ```bestie
-class Xoshiro256 {
+class Xoshiro256 impl Rng {
     public init(seed: Seed)
     fun nextBits32(): uint32
     fun nextBits64(): uint64
-    fun copy(): Xoshiro256
+    fun copy(): own Xoshiro256
 }
-
-impl Rng for Xoshiro256
 ```
 
 ```bestie
@@ -207,14 +203,14 @@ fun nextInt(rng: ptr<Rng>, low: int64, high: int64): int64       // [low, high)
 fun nextFloat(rng: ptr<Rng>): float64                            // [0.0, 1.0)
 fun nextBool(rng: ptr<Rng>): bool
 fun <T> shuffle(rng: ptr<Rng>, items: slice<var T>): void              // in-place Fisher–Yates
-fun <T> choice(rng: ptr<Rng>, items: slice<T>): T ?                // absent if the list is empty
+fun <T> choice(rng: ptr<Rng>, items: slice<T>): Read<T> ?              // absent if there are no items
 ```
 
 Rules:
 
 * Every function takes the generator **explicitly** as its first argument, by address: `nextInt(rng.address(), 1, 7)`. Drawing a number changes the generator, and the call shows it. A generator is a `class`, so it cannot be copied by accident, which would repeat the same numbers
-* `shuffle` mutates the list in place and is allocation-free
-* `choice` returns a typed empty result rather than panicking on an empty list
+* `shuffle` moves the elements within the slice, so it works for objects too, and allocates nothing
+* `choice` reads one element, and copies or takes away nothing (`Read<T>`, `utils.md` §2.4). It is absent for an empty slice, and does not panic
 
 ---
 
@@ -223,7 +219,7 @@ Rules:
 This module is almost entirely **non-fallible** by design:
 
 * Misuse of bounds (`low >= high`) is an **invariant violation → panic**, not a recoverable error
-* Empty inputs to `choice` return a typed `| Empty` result, not an error
+* `choice` on an empty slice is `absent`, not an error
 * There are no I/O paths, so there is nothing to fail at runtime
 
 There is therefore no `errors` block in `bestie.lib.random`. Fallibility belongs at the entropy boundary in `bestie.api.os`.
@@ -287,7 +283,7 @@ This library intentionally excludes:
 * Explicit — generators are always passed by hand
 * Deterministic — seeds fully define sequences
 * Reproducible — identical output across platforms
-* Heap-free — generator state and distributions allocate nothing
+* Frugal — a generator is one small object, and drawing, shuffling, and the distributions allocate nothing
 
 Generators (`Pcg32`, `Xoshiro256`) are the only classes — the types that require identity and mutable state. Seeds and distributions are value types. Security lives elsewhere.
 

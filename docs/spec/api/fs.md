@@ -72,7 +72,8 @@ import bestie.api.fs
 | `Metadata` | `data class` | A snapshot of file attributes; structural equality is meaningful; immutable |
 | `Permissions` | `value class` | A small bitset of mode flags; inlined; no identity |
 | `FileType` | `enum` | Closed set of variants (file, dir, symlink, other) |
-| `OpenMode` · `SeekFrom` | `enum` | Closed sets; no flag bitmasks |
+| `OpenMode` · `SeekFrom` · `MapMode` | `enum` | Closed sets; no flag bitmasks |
+| `FileMapping` | `class` | Holds a range of a file mapped into memory; must be closed |
 | `File` | `class` | Holds an OS file descriptor — mutable, identity-bearing, must be closed. Implements the `bestie.api.io` stream protocols (§6) |
 | `DirIterator` | `class` | Holds an open directory handle and cursor state; stateful; must be closed |
 
@@ -80,14 +81,14 @@ import bestie.api.fs
 Both wrap a live OS handle (a file descriptor / directory stream). They carry mutable state
 (position, open/closed status) and an identity that must not be duplicated by assignment — a
 copied descriptor would alias the same kernel object and double-close it. They therefore
-require identity, ownership (`own`), and explicit `close()`.
+require identity, ownership (`own`), and an explicit `close()`, which consumes them (`io.md` §7.2).
 
 **Why `Path`, `Metadata`, `Permissions` are value/data types:**
 They are immutable snapshots — pure data with no live OS resource. `Path` and `Permissions`
 are small and inlined; `Metadata` has structural equality (two stats with the same fields are
 equal). None owns a heap resource.
 
-**Field ownership:** `Path` owns nothing; it views text that someone else holds. `File` and `DirIterator` own
+**Field ownership:** `Path` owns nothing; it views text that someone else holds. `File`, `FileMapping`, and `DirIterator` own
 their OS handle and are the only types here that require `own` at use sites. No field carries a
 `ref` qualifier.
 
@@ -135,6 +136,12 @@ Rules:
 * No implicit separator guessing; `join` uses the platform separator
 * `normalize` resolves `.` / `..` textually, not via the file system
 
+**A path is text.** Almost every file name is, but no system insists on it: Linux allows any bytes, and Windows allows broken UTF-16. A `str` cannot hold such a name, and Bestie does not invent a replacement for it, because the replaced name would open nothing:
+
+* `readDir` reports `FsError.NameNotText` for such an entry. The next call of `next()` goes on with the following entry, so a loop written by hand can skip it.
+* `removeAll` works with the names as the system has them, so it removes these entries too.
+* A program that must handle every name, such as a backup tool, uses `bestie.api.fs.unix` or `bestie.api.fs.windows`, where a name is a `slice<byte>` or a `slice<uint16>`.
+
 ---
 
 ## 6. Opening Files
@@ -148,7 +155,10 @@ import bestie.api.io.Writer
 class File impl Reader, Writer {
     fun read(dst: slice<var byte>): int ! ReadError
     fun write(src: slice<byte>): int ! WriteError
-    fun flush(): void ! WriteError
+    fun flush(): void ! WriteError                              // nothing to do: a File has no buffer
+
+    fun readAt(offset: int64, dst: slice<var byte>): int ! ReadError    // the position is not used and not moved
+    fun writeAt(offset: int64, src: slice<byte>): int ! WriteError
 
     fun metadata(): Metadata ! FsError
     fun sync(): void ! FsError            // flush OS buffers to durable storage
@@ -156,7 +166,7 @@ class File impl Reader, Writer {
     fun seek(offset: int64, from: SeekFrom): int64 ! FsError
     fun path(): Path
 
-    fun close(): void
+    fun close(own this): void
 }
 
 enum OpenMode {
@@ -175,6 +185,24 @@ fun open(p: Path, mode: OpenMode): own File ! FsError
 ```
 
 There is **one** way to open a file. An earlier shape offered `openRead` / `openWrite` returning streams *and* a separate `File` handle for metadata and syncing, which meant choosing up front whether you would ever need to `stat` what you had opened. Since `File` implements the stream protocols, the split buys nothing.
+
+**`readAt` and `writeAt`** name the place in the file on each call. Several threads may therefore use them on one `File` at the same time, which a shared position would not allow. This is what a database or an archive reader needs.
+
+**For small files there are functions that do everything:**
+
+```bestie
+fun readText(p: Path): own str ! (FsError | ReadError)               // UTF-8
+fun readBytes(p: Path): own List<byte> ! (FsError | ReadError)
+fun writeText(p: Path, text: str): void ! (FsError | WriteError)     // creates or replaces the file
+fun writeBytes(p: Path, bytes: slice<byte>): void ! (FsError | WriteError)
+```
+
+```bestie
+val own config = try readText(Path.new("app.toml"))
+defer config.free()
+```
+
+They hold the whole file in memory. For a file whose size you do not know, open it and read it in parts.
 
 ### 6.1 Example
 
@@ -207,7 +235,8 @@ Rules:
 * A `File` is `own` and must be closed explicitly — nothing closes at scope exit
 * Wrapping a `File` in a `TextReader` or `BufferedReader` **moves** it; closing the wrapper closes the file (`bestie.api.io` §7.2)
 * No implicit buffering. A raw `File` write is a syscall; wrap in `BufferedWriter` when that matters.
-* Reading from a file opened `OpenMode.Truncate`, or writing to one opened `OpenMode.Read`, is `FsError.WrongMode` — the mode is enforced, not advisory
+* Reading from a file opened `OpenMode.Truncate` is `ReadError.WrongMode`, and writing to one opened `OpenMode.Read` is `WriteError.WrongMode` — the mode is enforced, not advisory
+* The system may still hold written bytes in memory after `close()`. When they must survive a power failure, call `sync()` first, which reports any error of the disk
 
 ---
 
@@ -239,13 +268,13 @@ Stateless queries (free functions):
 ```bestie
 fun stat(p: Path): Metadata ! FsError       // follows symlinks
 fun lstat(p: Path): Metadata ! FsError       // does not follow symlinks
-fun exists(p: Path): bool                    // never errors; absence is not an error
+fun exists(p: Path): bool                    // false also when the path cannot be checked
 ```
 
 Rules:
 
 * `Metadata` is an immutable **snapshot** taken at the time of the call
-* `exists` returns a plain `bool`; only genuine I/O failures are errors
+* `exists` answers whether the path can be seen to exist. If a parent directory may not be read, the answer is `false`. To know the reason, call `stat`. Do not use `exists` to decide whether to create a file, because another program may be faster: open it with `OpenMode.CreateNew`
 * Timestamps reuse `Instant` from [`bestie.lib.datetime`](../lib/datetime.md) — no bespoke time type
 * `created` is `Instant ?`: several filesystems do not record a creation time, and reporting the modification time instead would be a lie
 
@@ -291,7 +320,7 @@ large directories do not force an allocation.
 ```bestie
 class DirIterator {
     fun next(): Path ? ! FsError
-    fun close(): void
+    fun close(own this): void
 }
 
 fun readDir(p: Path): own DirIterator ! FsError
@@ -311,9 +340,8 @@ fun scanLogs(): void ! FsError {
 `try for` is required because `next()` is fallible (`core/lang.md` §13): `try` propagates an `FsError` out of the loop and out of `scanLogs`, while a clean end of directory ends the loop normally. Written by hand the same loop is:
 
 ```bestie
-val it = dir.iterator()
 while (true) {
-    val entry = try it.next() ?: break
+    val entry = try dir.next() ?: break
     process(entry)
 }
 ```
@@ -323,7 +351,7 @@ Rules:
 * `DirIterator` owns an OS handle and must be closed
 * `next()` returns absent at end of directory and `! FsError` on a read failure — the two outcomes are genuinely different and both must be expressible. `T ? ! E` is legal (`core/types.md` §8.4); iterate with `try for` (`core/lang.md` §13).
 * Iteration order is **not** guaranteed across platforms
-* Entries are returned as `Path`; call `stat` if metadata is needed
+* Entries are returned as `Path`: the path given to `readDir`, joined with the name, so `open(entry, …)` works. `fileName(entry)` is the name alone. Call `stat` if metadata is needed
 * An entry is a view of the iterator's buffer, valid until the next step. To keep it, copy the text: `entry.raw.toStr()`
 
 ---
@@ -343,6 +371,41 @@ Rules:
 * `copyFile` never follows into directories implicitly — it copies a single regular file. It is named `copyFile` rather than `copy` so it does not collide with `bestie.api.io.copy`, which streams between any two handles
 * Symlink support may be conditionally unavailable on some platforms (reported via `FsError`)
 
+### 9.1 Mapping a File into Memory
+
+```bestie
+enum MapMode {
+    ReadOnly,
+    ReadWrite,      // writes reach the file
+    Private         // writes stay in this process
+}
+
+class FileMapping {
+    fun bytes(): slice<byte>
+    fun writableBytes(): slice<var byte>      // panics on a ReadOnly mapping
+    fun sync(): void ! FsError                // writes changed pages to the disk
+    fun close(own this): void
+}
+
+fun mapFile(f: ptr<File>, mode: MapMode): own FileMapping ! FsError
+fun mapFile(f: ptr<File>, mode: MapMode, offset: int64, length: int): own FileMapping ! FsError
+```
+
+```bestie
+val own f = try open(Path.new("index.bin"), OpenMode.Read)
+defer f.close()
+val own index = try mapFile(f.address(), MapMode.ReadOnly)
+defer index.close()
+
+lookup(index.bytes(), key)          // the system loads the pages that are touched
+```
+
+* The slices are views of the mapping, so the compiler rejects using one after `close()`.
+* The mapping stays valid when the `File` is closed first.
+* `offset` must be a multiple of the page size (`os.md` §10), or the call fails with `FsError.InvalidArgument`.
+* **Nobody else may change or shorten the file while it is mapped.** The compiler relies on a slice not changing by itself (`core/types.md` §6), and it cannot see another program. If the file is shortened, touching a lost page ends the process. Map only files that your program controls, and read all others.
+* To share memory between processes, use `SharedMemory` (`ipc.md` §8), which hands out pointers for this reason.
+
 ---
 
 ## 10. Error Model
@@ -359,9 +422,13 @@ errors FsError {
     IsADirectory,
     NotEmpty,
     CrossDevice,        // e.g. rename across volumes
-    WrongMode,          // read on a write-only handle, or the reverse
-    Unsupported,        // operation not available on this platform
-    Io                  // underlying bestie.api.io failure
+    NoSpace,            // the disk or the user's quota is full
+    ReadOnly,           // the file system does not allow writing
+    ResourceExhausted,  // too many open files, or out of memory
+    InvalidArgument,    // a path with a NUL byte or too long, or an offset out of range
+    NameNotText,        // a directory entry whose name is not text (§5.1)
+    DeviceFailure,      // the disk or its driver failed
+    Unsupported         // operation not available on this platform
 }
 ```
 
@@ -370,7 +437,7 @@ Rules:
 * No exceptions
 * No hidden retries or silent fallbacks
 * Absence (`exists` == false) is **not** an error; only failed operations are
-* `FsError.Io` wraps lower-level `bestie.api.io` errors without losing the typed boundary
+* Reading and writing fail with `ReadError` and `WriteError` from `bestie.api.io`, so a function that opens and reads declares `! (FsError | ReadError)`
 
 ---
 
@@ -395,11 +462,12 @@ fun scanInBackground(p: Path): void ! FsError {
             if (n == 0) { break }
             process(buf[..n])
         }
-    })
+    }).detach()                  // it owns the file, so nobody has to wait for it
 }
 ```
 
-* File handles are **not** implicitly thread-safe
+* **Reading a file on disk holds the thread.** The system can tell when a socket has data, and a fiber waits for that without holding its thread. For a disk it always answers "ready" and then blocks, usually for microseconds, on a slow or remote disk for much longer. A server whose fibers must not wait for that gives file work to a `thread` of its own and receives the result through a `Channel` (`lib/concurrency.md` §4)
+* File handles are **not** implicitly thread-safe, except for `readAt` and `writeAt`
 * A handle should be owned and used by one thread at a time
 
 ---
@@ -418,7 +486,6 @@ This preserves the clean layering described in `bestie.api.io`.
 
 * File watching / change notifications
 * Glob / pattern-matching query language
-* Memory-mapped files (→ `bestie.api.memory`)
 * Temp-file lifecycle frameworks
 * Implicit current-working-directory state
 * Serialization or encoding of file contents
@@ -442,6 +509,6 @@ This preserves the clean layering described in `bestie.api.io`.
 * Composable — a `File` *is* a stream, so `copy`, `BufferedReader`, and `TextReader` all work on it unchanged
 * Predictable — typed errors, no exceptions, no hidden state
 
-`File` and `DirIterator` are the only classes — the types that own live OS handles. `Path`,
+`File`, `FileMapping`, and `DirIterator` are the only classes — the types that own live OS handles. `Path`,
 `Permissions`, and `Metadata` are value/data snapshots. The file system is exposed as it is,
 **without leaking OS chaos into the language**.

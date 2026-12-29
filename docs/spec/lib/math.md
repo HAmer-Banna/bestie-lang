@@ -49,12 +49,14 @@ val y : int64 = x as int64   // explicit
 ## 3. Arithmetic Semantics
 
 * Arithmetic is **strict and predictable**
-* Signed integer overflow is **defined** (wrap in release, trap in debug; see core spec), not undefined behavior
+* Signed integer overflow is **defined** (wrap in release, trap in debug and safe; see `core/lang.md` §22), not undefined behavior
 * Overflow on constant expressions may be caught at compile time where provable
 
 ```bestie
-val x : int = 2_000_000_000
-val y = x + x   // compile-time error or explicit overflow handling
+const BIG: int32 = 2_000_000_000
+const SUM = BIG + BIG      // ❌ compile-time error: does not fit an int32
+
+fun twice(x: int32): int32 = x + x       // wraps in release, traps in debug and safe
 ```
 
 ---
@@ -129,7 +131,17 @@ val x = a.get(0, 1)
 a.set(0, 1, 3.5)
 val rows = a.rows()
 val cols = a.cols()
+
+a.at(0, 1).val += 1.0                      // ptr<float64>: change an element in place
+for (r in 0..a.rows()) {
+    for (x in a.row(r)) { total += x }     // slice<float64>: one contiguous row
+}
 ```
+
+* `at(r, c)` gives a `ptr<T>`, and `row(r)` a slice of the row, which is `slice<var T>` when the matrix may be written. Both panic out of range. `a[..]` is the whole buffer as one slice, in row-major order.
+* **An inner loop should use `row(r)`.** It checks the row once, and then the loop runs over a slice with no multiplication per element.
+* There is no `a[r, c]`: `[]` takes one index in Bestie. The names `get`, `set`, and `at` say what each call does.
+* A column is not contiguous, so there is no `col(c)`. Use `transpose()`, or `at` with a fixed `c`.
 
 ### 4.4 What `Matrix<T>` is not
 
@@ -156,11 +168,11 @@ val f = (2.7).floor()
 
 ### 4a.1 Integer extensions
 
-Available on every signed and unsigned integer type (`int8`…`int64`, `int`, `uint8`…`uint64`, `uint`, `byte`) unless noted.
+Available on every signed and unsigned integer type, from 8 to 128 bits, unless noted.
 
 | Extension | Returns | Notes |
 | --------- | ------- | ----- |
-| `abs()` | same type | Signed types only. `int8.MIN.abs()` overflows — traps in debug, wraps in release (`core/lang.md` §22.2); use `absChecked()` for a `! OverflowError`. |
+| `abs()` | same type | Signed types only. `int8.MIN.abs()` overflows — traps in debug and safe, wraps in release (`core/lang.md` §22.2); use `absChecked()` for a `! OverflowError`. |
 | `absChecked()` | same type `! OverflowError` | Signed types only |
 | `sign()` | `int8` | `-1`, `0`, or `1`. Signed types only |
 | `isZero()` | `bool` | Fast zero test |
@@ -172,6 +184,8 @@ Available on every signed and unsigned integer type (`int8`…`int64`, `int`, `u
 | `rotateRight(n: int)` | same type | Bitwise rotation |
 | `isPowerOfTwo()` | `bool` | Unsigned types only |
 | `nextPowerOfTwo()` | same type | Unsigned types only; saturates at `T.MAX` |
+| `floorDiv(b)` | same type | Division rounded toward negative infinity: `(-7).floorDiv(2)` is `-4` |
+| `floorMod(b)` | same type | The remainder with the sign of `b`: `(-7).floorMod(2)` is `1`. Never negative for a positive `b`, so it is the one for clocks, ring buffers, and calendars |
 
 ### 4a.2 Floating-point extensions
 
@@ -304,17 +318,39 @@ Core math favors **explicit functions** over overloaded operators.
 
 Operators are limited to:
 
-* Basic arithmetic (`+`, `-`, `*`, `/`)
+* Basic arithmetic (`+`, `-`, `*`, `/`, `%`)
 * Comparison
 
-Higher-level math uses named functions:
+### 5.1 Mathematical Functions
+
+These are free functions, named as in every other language. Each one exists for `float16`, `float32`, and `float64`, and gives the type it was given:
+
+| Group | Functions |
+| ----- | --------- |
+| Roots and powers | `sqrt(x)` `cbrt(x)` `hypot(x, y)` `pow(x, y)` |
+| Exponentials | `exp(x)` `exp2(x)` `expM1(x)` |
+| Logarithms | `log(x)` (natural) `log2(x)` `log10(x)` `logP1(x)` |
+| Trigonometry, in radians | `sin(x)` `cos(x)` `tan(x)` `sinCos(x): (T, T)` `asin(x)` `acos(x)` `atan(x)` `atan2(y, x)` |
+| Hyperbolic | `sinh(x)` `cosh(x)` `tanh(x)` |
+| Fused multiply-add | `fma(a, b, c)` — `a * b + c`, rounded once |
+
+`pow` also exists for every integer type, as `pow(base: T, exponent: int): T`. It overflows as multiplication does (`core/lang.md` §22), and a negative exponent panics.
 
 ```bestie
 import bestie.lib.math
 
-val x = sqrt(16)
-val y = pow(2, 8)
+val c = sqrt(x * x + y * y)          // or hypot(x, y), which cannot overflow on the way
+val k = pow(2, 10)                   // 1024, an int
+val r = sin(angle * PI / 180.0)
 ```
+
+* **Constants:** `PI`, `TAU`, `E`, `SQRT2`, and `LN2`, each a `const float64`.
+* **Nothing fails.** An argument outside the domain gives NaN, as IEEE 754 says: `sqrt(-1.0)`, `log(-1.0)`, `asin(2.0)`. `log(0.0)` is negative infinity. Test with `isNaN()` where it matters.
+* **Accuracy.** `sqrt` and `fma` are correctly rounded and are one instruction where the CPU has it. The others are within one unit in the last place.
+* **The same bits everywhere.** They are written in Bestie and do not call the C library of the platform, so `sin(x)` gives the same result on Linux, Windows, and a microcontroller, and in a `const`. The compiler does not replace `a * b + c` with `fma`, because that would change the result.
+* An `int` is not converted for you: `sqrt(n.toFloat64())`.
+
+`min`, `max`, and `clamp` are in `bestie.lib.algorithms`, and `abs`, `floor`, and the other operations on one number are methods (§4a).
 
 ---
 

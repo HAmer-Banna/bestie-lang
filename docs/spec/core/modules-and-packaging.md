@@ -172,7 +172,7 @@ sources = [
 ]
 
 depends = [
-  "std.text",
+  "ledger",
   "payments"
 ]
 

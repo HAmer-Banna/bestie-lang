@@ -7,13 +7,13 @@ Dependency injection means that a class receives what it needs instead of creati
 ## 1. By Hand
 
 ```bestie
-protocol UserRepository {
-    fun find(id: int): own User ?
+abstract class UserRepository {
+    abstract fun find(id: int): own User ?
 }
 
-class SqlUserRepository impl UserRepository {
-    val ref db: DbConnection
-    fun find(id: int): own User ? { … }
+class SqlUserRepository ext UserRepository {
+    val ref db: PgConnection                 // the class of the database driver
+    override fun find(id: int): own User ? { … }
 }
 
 class UserService {
@@ -22,7 +22,7 @@ class UserService {
 }
 
 fun main() {
-    val own db      = connect(databaseUrl()) catch |e| panic(e.toStr())
+    val own db      = postgres.connect(databaseUrl()) catch |e| panic(e.toStr())
     val own users   = SqlUserRepository.new(db: db.address())
     val own mailer  = Mailer.new(smtpConfig())
     val own service = UserService.new(users: users.address(), mailer: mailer.address())
@@ -31,6 +31,7 @@ fun main() {
 ```
 
 * `main` **owns** the objects, and the classes refer to them with `ref`. It is visible who frees what: `.address()` in a call lends an object, and `move` would give it away (`core/memory.md` §6).
+* A dependency that can be replaced is an **abstract class**, because a protocol cannot be the type of a field ([Functions and classes](../functions-and-classes.md)). One that is never replaced is just its class, like `Mailer` here.
 * Order is checked: a dependency must exist before it is used.
 * A test builds `UserService` with a `FakeUserRepository`, and needs nothing else.
 
@@ -41,11 +42,11 @@ fun main() {
 When the wiring is long and mechanical, a processor (`core/metaprogramming.md` §3.2) can write it. Two annotations are enough:
 
 ```bestie
-annotation Component(provides: str = "")     // the protocol this class stands for, if any
+annotation Component(provides: str = "")     // the abstract class this class stands for, if any
 
 @Component(provides = "UserRepository")
-class SqlUserRepository impl UserRepository {
-    val ref db: DbConnection
+class SqlUserRepository ext UserRepository {
+    val ref db: PgConnection
     …
 }
 
@@ -71,7 +72,7 @@ class Components {
     val own mailer:  Mailer
     val own service: UserService
 
-    init(db: ptr<DbConnection>, config: ptr<SmtpConfig>) {
+    init(db: ptr<PgConnection>, config: ptr<SmtpConfig>) {
         this.users   = SqlUserRepository.new(db: db)
         this.mailer  = Mailer.new(config: config)
         this.service = UserService.new(users: this.users.address(), mailer: this.mailer.address())
@@ -84,11 +85,11 @@ val own app = Components.new(db: db.address(), config: smtp.address())
 defer app.freeDeep()                    // frees in reverse order: service first
 ```
 
-**What no component provides becomes a parameter.** `DbConnection` and `SmtpConfig` are not components, so the container asks for them, and forgetting one is an ordinary compile-time error in `main`.
+**What no component provides becomes a parameter.** `PgConnection` and `SmtpConfig` are not components, so the container asks for them, and forgetting one is an ordinary compile-time error in `main`.
 
 The processor reports, at the user's annotation:
 
-* two components that provide the same protocol
+* two components that provide the same abstract class
 * a cycle, with the path: `A → B → A`
 * a `provides` name that no field uses
 

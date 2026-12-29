@@ -35,7 +35,8 @@ This API deliberately avoids:
 ### 1.2 What This API Does *Not* Provide
 
 * HTTP (see `bestie.api.http`)
-* TLS (see `bestie.api.http` §9, or an external package)
+* TLS — a separate package (`vision.md` E2). It wraps a `TcpSocket` and is itself a `Reader` and `Writer`, so everything that works on a socket works on it
+* QUIC
 * Async runtimes
 * Event loops
 * Protocol parsers
@@ -73,10 +74,10 @@ bestie.api.network
 | `TcpSocket` | `class` | A live file descriptor. It has identity (two sockets to the same peer are different connections), owns an OS resource, and its read position is mutable state. |
 | `TcpListener` | `class` | Same — owns a bound descriptor. |
 | `UdpSocket` | `class` | Same. |
-| `SocketOptions` | `value class` | A settings bundle. No identity, copied by value, cheap to pass. |
+| `ListenOptions` · `SocketOptions` | `value class` | A settings bundle. No identity, copied by value, cheap to pass. |
 | `Shutdown` | `enum` | A closed set of three directions. |
 
-Sockets own their descriptors, so every socket is an `own` value and `close()` is the explicit discharge (`core/memory.md` §7). None of them is copyable — a copied descriptor would be a double close.
+Sockets own their descriptors, so every socket is an `own` value, and `close()` consumes it (`io.md` §7.2). None of them is copyable — a copied descriptor would be a double close.
 
 ---
 
@@ -96,7 +97,7 @@ enum IpAddress {
 ### 5.2 `SocketAddress`
 
 ```bestie
-type Port as uint16 in 1..=65535
+type Port as uint16
 
 value class SocketAddress {
     addr: IpAddress
@@ -107,12 +108,12 @@ value class SocketAddress {
 }
 ```
 
-`Port` is a range-constrained newtype (`core/lang.md` §6.2), so an out-of-range port is rejected once at construction and never re-checked:
+`Port` is a newtype (`core/lang.md` §6.2), so a port cannot be mistaken for another number. **Port `0` means "any free port"** when you listen or bind; `localAddress().port` then tells which one the system chose. Tests use this, so that two of them never fight for one port.
 
 ```bestie
 val local = SocketAddress.new(
     addr: IpAddress.V4(0x7F000001),      // 127.0.0.1
-    port: try (8080 as Port)
+    port: 8080 as Port
 )
 
 const LOCAL = SocketAddress.parse("127.0.0.1:8080")       // checked at compile time
@@ -133,14 +134,15 @@ fun resolve(host: str, port: Port): own List<SocketAddress> ! NetError
 ```
 
 ```bestie
-val own addrs = try resolve("example.com", try (443 as Port))
-defer addrs.freeDeep()
+val own addrs = try resolve("example.com", 443 as Port)
+defer addrs.free()
 ```
 
 Rules:
 
 * Resolution returns **every** address the name maps to, in the order the resolver supplied. Picking one — and falling back to the next — is the caller's decision, because the right policy differs per application.
 * An empty result is `NetError.NotFound`, not an empty list. A name that resolves to nothing is a failure, not a success with no answers.
+* **`resolve` holds the whole thread**, with every fiber on it, because the resolvers of the operating systems offer nothing to wait for. A server that resolves names while it serves does it on a `thread` of its own.
 * `connect` never resolves. It takes a `SocketAddress`, so a program that never calls `resolve` performs no DNS traffic and links no resolver.
 
 ---
@@ -165,7 +167,7 @@ class TcpSocket impl Reader, Writer {
 
     fun setOptions(opts: SocketOptions): void ! NetError
     fun shutdown(how: Shutdown): void ! NetError
-    fun close(): void
+    fun close(own this): void
 }
 ```
 
@@ -204,14 +206,24 @@ Rules:
 class TcpListener {
     fun accept(): own TcpSocket ! NetError
     fun localAddress(): SocketAddress
-    fun setOptions(opts: SocketOptions): void ! NetError
-    fun close(): void
+    fun close(own this): void
 }
 
-fun listen(addr: SocketAddress, backlog: int): own TcpListener ! NetError
+value class ListenOptions {
+    backlog:      int  = 1024     // connections that may wait to be accepted
+    reuseAddress: bool = true     // listen again although old connections to this address are still ending
+    sharePort:    bool = false    // several listeners on one address; the system spreads the connections
+}
+
+fun listen(addr: SocketAddress, options: ListenOptions = ListenOptions.new()): own TcpListener ! NetError
 ```
 
-`accept()` blocks until a connection arrives and hands the caller an owned socket. Because each accepted socket is `own`, it can be **moved into a fiber or thread** and the compiler proves no two workers hold the same connection (§10).
+These options have an effect only before the address is taken, so they belong to `listen` and cannot be changed later.
+
+* `reuseAddress` lets a server restart at once. It never lets two programs listen on one address: on Windows, where the option of that name does so, it is not passed on.
+* `sharePort` is how a server uses all cores: each thread has its own listener and its own fibers. It exists on Linux and the BSDs; elsewhere `listen` fails with `NetError.Unsupported`, and one thread accepts and sends the sockets to the others through a `Channel`.
+
+`accept()` blocks until a connection arrives and hands the caller an owned socket. A client that has already gone away again is skipped and is not an error. Because each accepted socket is `own`, it can be **moved into a fiber or thread** and the compiler proves no two workers hold the same connection (§10).
 
 ### 6.4 `Shutdown`
 
@@ -242,7 +254,7 @@ This package defines **no buffer type**. Buffers are core types:
 var buf : array<byte>[4096] = array<byte>[4096].fill(0)
 
 val n = try sock.read(buf[..])          // fills the view, returns bytes read
-try sock.write(buf[0..n])               // sends exactly what was read
+try sock.writeAll(buf[..n])             // sends exactly what was read
 ```
 
 A dedicated `ByteBuffer` class would be `slice<T>` with a different name: a base pointer, a length, no allocation, no auto-resize, explicit ownership. Core already provides that, `bestie.api.io` already speaks it, and a second vocabulary would mean every buffer crossing between packages needs a conversion that copies or reinterprets. Where a growable buffer is genuinely needed, that is `List<byte>` from `bestie.lib.collections`.
@@ -258,7 +270,7 @@ class UdpSocket {
 
     fun localAddress(): SocketAddress
     fun setOptions(opts: SocketOptions): void ! NetError
-    fun close(): void
+    fun close(own this): void
 }
 
 fun bind(addr: SocketAddress): own UdpSocket ! NetError
@@ -284,15 +296,14 @@ Rules:
 
 ```bestie
 value class SocketOptions {
-    readTimeout:  Duration ?     // absent means block indefinitely
-    writeTimeout: Duration ?
-    keepAlive:    bool
-    noDelay:      bool           // disable Nagle's algorithm
-    reuseAddress: bool
+    readTimeout:  Duration ? = absent     // absent means block indefinitely
+    writeTimeout: Duration ? = absent
+    keepAlive:    bool = false
+    noDelay:      bool = false            // true disables Nagle's algorithm
 }
 ```
 
-Every option is explicit and every default is visible at the construction site — there is no ambient configuration and no environment variable that changes socket behavior.
+The defaults are those of the operating system, and they are written in the type above — there is no ambient configuration and no environment variable that changes socket behavior.
 
 ```bestie
 import bestie.lib.datetime.Duration
@@ -301,13 +312,11 @@ import bestie.lib.datetime.Seconds
 try sock.setOptions(SocketOptions.new(
     readTimeout:  Duration.new(30 as Seconds),
     writeTimeout: Duration.new(30 as Seconds),
-    keepAlive:    true,
-    noDelay:      true,
-    reuseAddress: false
+    noDelay:      true
 ))
 ```
 
-A timeout that expires is `NetError.TimedOut` from the operation that was waiting — never a partial success and never a silent retry.
+A timeout that expires is `ReadError.TimedOut` or `WriteError.TimedOut` from the call that was waiting, and `NetError.TimedOut` from `connect` — never a partial success and never a silent retry.
 
 ---
 
@@ -319,21 +328,27 @@ A timeout that expires is `NetError.TimedOut` from the operation that was waitin
 import bestie.lib.concurrency.Fiber
 
 fun serve(addr: SocketAddress): void ! NetError {
-    val own listener = try listen(addr, backlog: 128)
+    val own listener = try listen(addr)
     defer listener.close()
 
     while (true) {
-        val own conn = try listener.accept()
+        val own conn = listener.accept() catch |e| {
+            if (e != NetError.ResourceExhausted) { return e }
+            sleep(PAUSE) catch |c| { return NetError.Cancelled }    // too many open sockets: let some end
+            continue
+        }
 
         // The connection is moved into the fiber. The loop cannot touch it
         // afterwards -- the compiler rejects any use of a moved-from binding.
         Fiber.new([move conn]() => {
             defer conn.close()
             handle(conn.address()) catch |e| { logFailure(e) }
-        })
+        }).detach()
     }
 }
 ```
+
+**One client must never stop a server.** A failure of one connection is handled inside its fiber. `accept()` itself fails for few reasons, and running out of sockets is the one that passes, so the loop waits a moment and goes on. All other errors mean that listening is over. That includes `Cancelled`, which is how the server is told to stop (`os.md` §7.2 has the whole program).
 
 Because `accept()` returns an `own TcpSocket`, two workers cannot share one connection by accident: handing it to a fiber consumes it. That is a compile-time guarantee, not a convention.
 
@@ -350,8 +365,13 @@ errors NetError {
     Unreachable,       // no route to host
     TimedOut,
     AddressInUse,
+    AddressNotAvailable, // no interface of this machine has the address
     PermissionDenied,
+    ResourceExhausted, // out of sockets, ports, or memory
+    Interrupted,       // interrupt() was called on the waiting thread
+    Unsupported,       // the target does not offer this option
     Closed,            // operation on a closed socket
+    Cancelled,         // the waiting fiber was cancelled (lib/concurrency.md §3.6)
     ResolutionFailed
 }
 ```
@@ -362,7 +382,7 @@ Rules:
 
 * No exceptions, no implicit retries, no `-1` sentinels
 * Every fallible operation declares its error set
-* Peer disconnection is **not** an error: a `read` of `0` is end of stream (§6.1)
+* A peer that closes its side is **not** an error: a `read` of `0` is end of stream (§6.1). A peer that breaks the connection off, or vanishes, is `ReadError.Reset` or `WriteError.Reset`
 
 ---
 

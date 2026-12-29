@@ -70,6 +70,25 @@ Rules:
 
 ---
 
+**Functions with a variable number of arguments** are declared with a final `...`, as in C:
+
+```bestie
+foreign fun printf(format: ptr<const byte>, ...): c.int
+```
+
+* At least one named parameter comes before it.
+* C receives no types for these arguments, so only types that C passes this way are accepted: `c.int` and wider integers, `float64`, and pointers. Convert smaller ones yourself. An argument of another Bestie type is a compile-time error.
+* Whether the arguments fit the function, such as the format string, is known to C only.
+* Declare such a function with `...` even when you always pass the same arguments. Some targets pass variable arguments in a different place.
+
+**When the C name does not suit**, give it after the ABI. This allows two declarations of one symbol and names that are reserved words in Bestie:
+
+```bestie
+foreign(c, "move") fun moveCursor(y: c.int, x: c.int): c.int
+```
+
+---
+
 ### 4.2 ABI Specification
 
 ```bestie
@@ -165,6 +184,19 @@ Under `@repr(C)` the compiler emits fields in **declaration order** with C's pad
 
 ---
 
+**A C type whose content you do not know**, such as `FILE`, is declared with `foreign class`:
+
+```bestie
+foreign class CFile                      // C: FILE
+
+foreign fun fopen(path: ptr<const byte>, mode: ptr<const byte>): ptr<CFile> ?
+foreign fun fclose(file: ptr<CFile>): c.int
+```
+
+Such a type has no size, no fields, and no constructor. It can be used only as `ptr<CFile>` or `ptr<const CFile>`, and two of these types can never be confused, as they could be if both were `ptr<byte>`.
+
+---
+
 ### 5.3 Strings
 
 C strings are **NUL-terminated byte sequences**, so they map to `ptr<byte>` — never `ptr<char>`. Bestie's `char` is a 32-bit Unicode scalar (`core/types.md` §2.6), four times the width of a C `char`, and declaring a C string as `ptr<char>` would read every fourth byte.
@@ -176,7 +208,7 @@ foreign fun strlen(s: ptr<const byte>): uint
 Conversion is explicit in both directions, because both directions have a cost and a failure mode:
 
 ```bestie
-fun toCStr(s: str): own List<byte>           // appends a NUL; caller owns the buffer
+fun toCStr(s: str): own List<byte> ! ForeignError           // appends a NUL; caller owns the buffer
 fun fromCStr(p: ptr<const byte>): own str ! ForeignError    // scans to NUL, validates UTF-8
 ```
 
@@ -303,7 +335,7 @@ The same holds inside data. A `@repr(C)` field that C may set to `NULL` is decla
 The caller handles the result like any other `T ?`:
 
 ```bestie
-val own key = toCStr("PATH")
+val own key = try toCStr("PATH")
 defer key.free()
 
 if (val p = getenv(key[0].address())) {
@@ -340,6 +372,8 @@ Rules:
 * A C function pointer that may be `NULL` is `foreign fn(P) -> R ?` (§8).
 * Other calling conventions take the ABI tags of §4.2: `foreign(system) fn(...)` is a Windows `CALLBACK`.
 * No allocation, no trampolines on the stack, no run-time code generation.
+* **C may call back on a thread that Bestie did not start.** The callback then runs like the body of a new thread: `threadlocal` values start fresh, there are no fibers to wait for, and everything it touches must be safe to share (`core/concurrency.md` §4). The compiler cannot see this, so the binding should say which thread a callback comes from.
+* A panic in a callback ends the process, as in any function that C calls (§4.3).
 
 ### 9.2 Context Callbacks — the `void* user_data` Pattern
 
@@ -410,20 +444,32 @@ errors ForeignError {
 }
 ```
 
-**Sentinel return** — the C function returns a value that means failure:
+**Sentinel return** — the C function returns a value that means failure, and often leaves the reason in `errno`:
 
 ```bestie
-foreign fun open(path: ptr<const byte>, flags: int32): int32
+import bestie.api.foreign.c
+import bestie.api.foreign.posix
 
-fun openFile(path: str): int32 ! ForeignError {
-    val own c = toCStr(path)
-    defer c.free()
+foreign fun open(path: ptr<const byte>, flags: c.int, ...): c.int
 
-    val fd = open(c[0].address(), 0)
-    if (fd < 0) { return ForeignError.ErrorCode }
-    return fd
+errors OpenError { NotFound, NoAccess, Failed }
+
+fun openFile(path: str): c.int ! (OpenError | ForeignError) {
+    val own name = try toCStr(path)
+    defer name.free()
+
+    val fd = open(name[0].address(), posix.O_RDONLY)
+    if (fd >= 0) { return fd }
+
+    switch (c.errno()) {
+        case posix.ENOENT => return OpenError.NotFound
+        case posix.EACCES => return OpenError.NoAccess
+        case _            => return OpenError.Failed
+    }
 }
 ```
+
+`c.errno(): c.int` is the `errno` of the current thread. Read it directly after the call that failed: any other call may change it, `defer` included. The compiler never places a call of its own between a foreign call and a `c.errno()` that follows it. On Windows, `win32.lastError()` does the same for `GetLastError`.
 
 **Out parameter** — the C function writes the result through a pointer and returns a status:
 
@@ -431,11 +477,11 @@ fun openFile(path: str): int32 ! ForeignError {
 foreign fun parse(input: ptr<const byte>, out: ptr<int32>): int32
 
 fun parseValue(s: str): int32 ! ForeignError {
-    val own c = toCStr(s)
-    defer c.free()
+    val own text = try toCStr(s)
+    defer text.free()
 
     var result: int32 = 0
-    val status = parse(c[0].address(), result.address())
+    val status = parse(text[0].address(), result.address())
     if (status != 0) { return ForeignError.ErrorCode }
     return result
 }
@@ -474,8 +520,8 @@ Loading a library while the program runs — plugins, optional acceleration, a d
 
 ```bestie
 class Library {
-    fun symbol<F>(name: str): F ! ForeignError     // F is a foreign fn(...) -> ... type
-    fun close(): void
+    fun <F> symbol(name: str): F ! ForeignError    // F is a foreign fn(...) -> ... type
+    fun close(own this): void
 }
 
 fun openLibrary(path: Path): own Library ! ForeignError
@@ -492,7 +538,7 @@ val status = resize(pixels, 640, 480)
 Rules:
 
 * `symbol<F>` trusts that the symbol has type `F` — a shared library carries no type information. It is the FFI boundary, with the same responsibility as a `foreign fun` declaration.
-* A symbol must not be called after `close()`. The library is an `own` value, so `close()` is visible, and the symbol is a raw `foreign fn`, so the rule is the programmer's — exactly as for any pointer into freed memory.
+* A symbol must not be called after `close()`. `close()` consumes the library, so it is visible and happens once, but the symbol is a raw `foreign fn`, so the rule is the programmer's — exactly as for any pointer into freed memory.
 * `symbol<F>` on a data symbol is not supported; `F` must be a `foreign fn` type.
 * Errors are `ForeignError.LibraryNotFound` and `ForeignError.SymbolNotFound`.
 * A Bestie `dynlib` loaded this way is used through its `export(c)` functions only (§4.3). Two Bestie libraries in one process each contain their own copy of the standard library; no Bestie object, allocation, or panic crosses between them.
@@ -533,9 +579,9 @@ They must not alter core semantics.
 
 This API intentionally avoids:
 
-* Automatic binding generation
-* Runtime symbol lookup
-* Dynamic loading by default
+* Loading a library or looking up a symbol that the program did not ask for (§11.2)
+* Bindings generated while compiling: `bestie bind` writes them as source that you can read
+* Translating C's errors on its own (§10)
 * Language-level unsafe blocks
 
 Unsafe power is available — **only explicitly and locally**.

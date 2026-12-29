@@ -52,7 +52,7 @@ class Regex {
 A pattern known only at run time, from configuration or a user, is compiled when the program reaches it:
 
 ```bestie
-val own filter = Regex.compile(userPattern) catch |e| return Response.badRequest(e.toStr())
+val own filter = Regex.compile(userPattern) catch |e| { return badPattern(userPattern) }    // §2.3
 defer filter.free()
 
 if (filter.isMatch(line)) { emit(line) }
@@ -69,6 +69,12 @@ value class RegexLimits {
 
 A pattern whose compiled program exceeds `patternSize` fails with `RegexError.TooLarge`. Set the limits low for patterns that come from untrusted input. When the cache fills, the engine clears it and continues. Matching slows down but stays correct and linear.
 
+**One runtime `Regex` may be used by many threads.** Compile it once and share its address:
+
+* Every matching method works through a `ptr<const Regex>`. Building states changes the cache and nothing that a caller can see.
+* Finding the next state is one atomic load, so threads that match input of a kind seen before do not wait for each other.
+* Building a new state takes a lock inside the `Regex`. This happens often at the start and rarely later. If a program matches very different input on many threads, give each thread its own `Regex`.
+
 ### 2.3 Errors
 
 ```bestie
@@ -79,7 +85,29 @@ errors RegexError {
 }
 ```
 
-`e.toStr()` includes the byte offset in the pattern and what was expected. Matching itself never fails.
+Matching itself never fails.
+
+An error is only a number (`core/exceptions.md`), so it cannot say where the mistake is. When a person needs to know, ask for the explanation:
+
+```bestie
+fun explain(pattern: str): RegexProblem ?       // absent when the pattern is correct
+
+value class RegexProblem {
+    error: RegexError
+    byteOffset: int                             // where in the pattern
+
+    fun message(): own str                      // "missing ) for the group that starts at byte 4"
+}
+
+fun badPattern(pattern: str): own Response {
+    val problem = explain(pattern) ?: return Response.badRequest("invalid pattern")
+    val own text = problem.message()
+    defer text.free()
+    return Response.badRequest(text)
+}
+```
+
+`explain` reads the pattern a second time. Only a program that shows the message pays for it, and only after a failure. For a `const` pattern the compiler prints the same message.
 
 ---
 
@@ -138,16 +166,16 @@ An excluded feature in a `const` pattern is a compile-time error. In a runtime p
 | ------ | ------- | --------- |
 | `re.isMatch(s: str)` | `bool` | ❌ |
 | `re.find(s: str)` | `Match ?` — the leftmost match | ❌ |
-| `re.findAll(s: str)` | lazy iterator over `Match`, non-overlapping | ❌ |
+| `re.findAll(s: str)` | `Sequence<Match>`, non-overlapping | ❌ |
 | `re.captures(s: str)` | `Captures ?` — the leftmost match with its groups | ❌ |
-| `re.capturesAll(s: str)` | lazy iterator over `Captures` | ❌ |
+| `re.capturesAll(s: str)` | `Sequence<Captures>` | ❌ |
 | `re.matchesWhole(s: str)` | `bool` — the pattern matches the entire input, as if anchored | ❌ |
-| `re.split(s: str)` | lazy iterator over `str` pieces between matches | ❌ |
+| `re.split(s: str)` | `Sequence<str>`, the pieces between matches | ❌ |
 | `re.replaceFirst(s, …)` / `re.replaceAll(s, …)` | `own str` (§5) | ✅ the result |
 
 `isMatch` is the fastest form: it stops at the first match, and it skips capture tracking entirely. Use it when you need only yes or no.
 
-The iterators are lazy and allocate nothing; they are walked with `for/in`. To keep the results after the input is freed, copy the text: `re.split(s).map(p => p.toStr()).toList()`. The cost is visible at the call site (`vision.md` Rule 3).
+The sequences (`functional.md`) are lazy and allocate nothing: each match is found when the loop asks for it. Walk them with `for/in`, or chain them. To keep the results after the input is freed, copy the text: `re.split(s).map(p => p.toStr()).toList()`. The cost is visible at the call site (`vision.md` Rule 3).
 
 ```bestie
 for (m in IDENT.findAll(source)) {
@@ -171,9 +199,9 @@ Offsets are **byte** offsets, and the names say so. Every regex engine works in 
 
 | `Captures` member | Returns | Notes |
 | ----------------- | ------- | ----- |
-| `c[0]` | `str` | The whole match — always present |
-| `c[i]` | `str ?` | Group `i`; absent if the group did not take part in the match. Panics if `i` exceeds the number of groups |
+| `c[i]` | `str ?` | Group `i`; absent if the group did not take part in the match. Group 0 is the whole match. Panics if the pattern has no group `i` |
 | `c["name"]` | `str ?` | Named group. Panics if the pattern has no group with that name |
+| `c.text(i)` / `c.text(name)` | `str` | The same text when you know that the group took part; **panics** if it did not |
 | `c.group(i)` / `c.group(name)` | `Match ?` | The group with its byte offsets |
 | `c.count` | `int` | Number of groups, including group 0 |
 
@@ -181,11 +209,11 @@ A group that did not participate is `absent`, never `""`. An empty match and no 
 
 ```bestie
 if (val c = DATE.captures(line)) {
-    val year  = c[1] ?: return      // str ? → str
-    val month = c[2] ?: return
-    log("${year}/${month}")
+    log("${c.text(1)}/${c.text(2)}")      // DATE cannot match without its three groups
 }
 ```
+
+Use `text` for a group that is part of every match, as all three are in `DATE`. Use `c[i]` for a group that may be missing, such as one followed by `?` or one side of an `|`.
 
 Named groups read the same way:
 
@@ -193,8 +221,7 @@ Named groups read the same way:
 const KV = Regex.compile("""(?<key>\w+)=(?<value>\S*)""")
 
 if (val c = KV.captures(line)) {
-    val key   = c["key"]   ?: return
-    val value = c["value"] ?: ""
+    settings.put(c.text("key").toStr(), c.text("value").toStr())    // Map<own str, own str>
 }
 ```
 
@@ -214,11 +241,11 @@ fun <F impl fn(Captures) -> own str> Regex.replaceAll(s: str, with: F): own str
 
 ```bestie
 // 2026-11-01 → 01/11/2026
-val own us = DATE.replaceAll(text, c => "${c[3]}/${c[2]}/${c[1]}")
+val own us = DATE.replaceAll(text, c => "${c.text(3)}/${c.text(2)}/${c.text(1)}")
 
 // mask all but the last four digits of every card-like number
 const CARD = Regex.compile("""\d{12}(\d{4})""")
-val own masked = CARD.replaceAll(log, c => "************${c[1]}")
+val own masked = CARD.replaceAll(log, c => "************${c.text(1)}")
 ```
 
 Other libraries have a replacement template language (`$1`, `${name}`, `\1`) with its own escaping rules, and it clashes with Bestie's `${…}` interpolation. Interpolation already exists in core, a lambda is inlined because it is a generic `F` (`fp.md`), and so there is nothing for a template language to add. If the regex never matches, the result is a copy of the input. When that is common, ask `isMatch` first.

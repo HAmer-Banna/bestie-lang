@@ -57,6 +57,34 @@ fun draw(x: Point)
 * Resolved entirely at compile time
 * No runtime cost
 
+**How a call chooses.** The steps are few, and nothing is scored or weighed:
+
+1. Take every function of that name that is visible at the call.
+2. Keep those that **fit**: each argument matches its parameter, by position or by name, and each parameter without an argument has a default. An argument matches when it has the parameter's type, or converts to it by one of the conversions that need no syntax: `T` to `T ?`, `own str` to `str`, `ptr<T>` to `ptr<const T>`, a pointer to a subclass to a pointer to its base, a function to a callable type (`fp.md` §6.2).
+3. If both generic and other functions are left, drop the generic ones. This is how a special case is written for one type.
+4. If one of those left takes every argument **without a conversion**, it is called. So a `ptr<T>` picks the `ptr<T>` form of `toSlice` over the `ptr<const T>` form (`memory.md` §8.5).
+5. Otherwise exactly one must be left. None or several is a compile-time error that lists them.
+
+**A number literal is an `int` or a `float` first.** `draw(5)` calls `draw(x: int)` when that exists, even next to `draw(x: int64)`. Only when no function takes the default type does the literal try the others.
+
+```bestie
+fun log(value: int64)
+fun log(value: int32)
+fun <T impl Printable> log(value: T)
+
+val n: int32 = 7
+log(n)                 // log(int32): it fits, and it wins over the generic one
+log(7)                 // the generic one, with T = int: a literal is an int first
+log(7 as int64)        // log(int64)
+```
+
+* The result type takes no part. Two functions that differ only in their result, their error set, or their parameter names cannot both be declared.
+* A lambda whose parameter types are left out fits any callable parameter with the same number of parameters. The other arguments must decide.
+* For a `virtual` method, this choice is made at compile time from the declared type. The object's own type then selects the override.
+* The same rules choose a constructor (§11.5) and an extension function (`fp.md` §11).
+
+If a call is ambiguous, the functions probably do different things. Give them different names.
+
 ---
 
 ### 2.2 Static Protocol Polymorphism (Default)
@@ -311,7 +339,7 @@ open class Shape {
 **Rules:**
 
 * Must be explicitly marked `open`
-* Virtual methods must be explicitly marked `virtual`
+* Virtual methods must be explicitly marked `virtual`, and cannot be generic (§6.1)
 * `override` mandatory on every overriding method
 * Single inheritance only
 
@@ -338,7 +366,9 @@ The intent is to discourage the habit of marking classes open preemptively ("jus
 ### 3.6 abstract class
 
 **Purpose:**
-Partial implementation with shared logic
+
+* Partial implementation with shared logic
+* A contract whose implementations are **stored**: a repository, a middleware, a plug-in. A protocol cannot be the type of a field (`memory.md` §10.1.4)
 
 **Rules:**
 
@@ -373,9 +403,11 @@ protocol Printable {
 
 * No fields
 * Methods only, plus named constructors that the implementing type must provide (§11.12)
+* A method whose result is a protocol, such as `fun iterator(): StreamIterator<T, E>`, is implemented with a **concrete** type that implements it. The caller sees that type, so the calls on the result are direct as well
 * Default implementations allowed
 * No instance state
 * Static dispatch by default
+* **A protocol is not the type of a field or of a stored element.** Use a type parameter, or an `abstract class` when the storing class should stay one type (`memory.md` §10.1.4)
 
 ---
 
@@ -633,7 +665,7 @@ if (not (s is Circle as c)) { … }                // ❌ compile error: c never
 **Rules:**
 
 * `is` respects the hierarchy: `child is Base` is `true` when `child`'s runtime type derives from `Base` (matching `instanceof` semantics).
-* Negation uses `not`: `not (s is Circle)`. `!` is not boolean negation in Bestie — it is the error-union operator and the overflow-trap suffix (`lang.md` §15.1).
+* Negation uses `not`: `not s is Circle`. `!` is not boolean negation in Bestie — it is the error-union operator and the overflow-trap suffix (`lang.md` §15.1).
 * `is` against an unrelated type that can never match is a **compile-time error**, not a runtime `false` (e.g. `circle is String` where the types share no hierarchy).
 * For sealed hierarchies, prefer an exhaustive `switch` (section 12.1, `lang.md` §24.8) over chains of `is`; the compiler can then verify all cases are handled.
 * `is` introduces no late binding and no reflection — it is purely a type-tag / metadata comparison resolved by the compiler.
@@ -644,13 +676,55 @@ if (not (s is Circle as c)) { … }                // ❌ compile error: c never
 
 * `override` mandatory on every overriding method
 * Signature must match exactly
+* A `virtual` or `abstract` method cannot be generic or take a protocol-typed parameter (§6.1)
 * Only `open` and `abstract` classes are inheritable
 * A closed `class` cannot be extended
 * A closed `class` may extend an `open` or `abstract` base
 
 Overriding is distinct from lexical shadowing: it replaces a `virtual` method's implementation and is resolved by dynamic dispatch, whereas shadowing only hides a binding in a nested scope at compile time. Bestie has **no member hiding** — a subclass may not redeclare an inherited field or non-`virtual` method. See `core/lang.md` §4.8.4 for the shadowing-vs-overriding distinction.
 
-### 6.1 Default Implementation Resolution
+### 6.1 Overridable Methods Are Not Generic
+
+A `virtual` or `abstract` method has **no type or value parameters of its own**, and none of its parameters has a **protocol type**. A protocol-typed parameter such as `out: ptr<Writer>` is a type parameter written in a shorter way, because the method is compiled for each type it is called with (`memory.md` §10.1.4).
+
+```bestie
+abstract class Report {
+    abstract fun writeTo(out: ptr<Writer>): void ! WriteError        // ❌ compile-time error
+    abstract fun <T impl Printable> add(item: ptr<const T>): void    // ❌ compile-time error
+}
+```
+
+```
+error: 'writeTo' is abstract, so its parameter 'out' cannot have the protocol type 'Writer'
+       every override would be compiled for every Writer in the program
+       use an abstract class or a 'fn[]' as the parameter, or a type parameter on 'Report'
+```
+
+**Why.** A call to such a method picks the override at run time. Every override would therefore have to exist for every type that any call passes: ten reports and ten writers make a hundred functions, and nothing in the source shows it.
+
+**What to write instead:**
+
+| Need | Form |
+| ---- | ---- |
+| The method uses one operation of the argument | A callable view: `abstract fun writeTo(emit: fn[](slice<byte>) -> void ! WriteError): void ! WriteError` (`fp.md` §6.4) |
+| The method uses several operations | An abstract class as the parameter type |
+| One object always works with the same type | A type parameter on the class: `abstract class Report<W impl Writer>` |
+
+```bestie
+abstract class Report {
+    abstract fun writeTo(emit: fn[](slice<byte>) -> void ! WriteError): void ! WriteError
+}
+
+try report.writeTo([out = file.address()](bytes) => out.val.writeAll(bytes))
+```
+
+* The rule covers every method that can be overridden, and every `override` of one. The type parameters of the **class** may be used freely: `abstract class Repository<T> { abstract fun find(id: int): own T ? }`.
+* Other methods are not affected. A plain method of an `open` or `abstract` class may be generic, and may call the overridable ones.
+* The methods of a protocol may be generic and may take protocol-typed parameters, because calls to them are resolved at compile time. A class method that implements such a method cannot be `virtual`. `override` on a protocol's default method (§4.2) does not make the method overridable.
+
+---
+
+### 6.2 Default Implementation Resolution
 
 Priority order (highest to lowest):
 
@@ -770,12 +844,20 @@ tx.rollback()      // ❌ 'tx' was consumed by 'commit'
 **Rules:**
 
 * Only a reference class kind (`class`, `open class`, `abstract class`) may declare a consuming method — value kinds are copied at the call, so there is nothing to consume.
+* A protocol may require one: `protocol Transaction { fun commit(own this): void ! E }`. Only a reference class kind can then implement the protocol.
 * A consuming method is the **only** method form that discharges an ownership obligation other than `free()` / `freeDeep()`. It is responsible for releasing the instance's storage before returning.
 * `this` inside the body is an owned value: it may be moved, stored, or freed, but it must be discharged exactly once on every path.
 * A consuming method may not be `virtual`. Dynamic dispatch would make the discharge depend on the runtime type, and the compiler must know statically that the obligation was met.
-* `defer` cannot call one: `defer` runs during a scope exit and may not start another discharge (§23.4 of `lang.md`).
+* `defer` and `errdefer` may call one, and it then counts as the discharge of the object, as `free()` does (`lang.md` §23.4). `defer t.join()` waits for a thread on every path. For a transaction, `errdefer tx.rollback() catch |e| { }` rolls back when a later step fails, and `commit` ends it otherwise. A plain `defer tx.rollback()` together with `tx.commit()` is a double-free error.
 
 **Why this exists.** It lets a type express *"this object must be finished, and there is more than one way to finish it"* — which ordinary `free()` cannot say. A transaction that is neither committed nor rolled back is the canonical case: with consuming methods, forgetting both is the ordinary leak error from `memory.md` §7.4, reported at compile time rather than surfacing as a held lock in production. `bestie.api.db` §8.1 is the worked example.
+
+**Two kinds of finishing.** The class decides whether `freeDeep()` may finish it too, by the visibility of its `deinit` (§11.11):
+
+| The object | Declares | Then |
+| ---------- | -------- | ---- |
+| Holds a resource that can simply be let go: a file, a socket | `deinit()`, which lets it go, and `close(own this)` | `f.close()` is what you write. `freeDeep()` on an object that contains a `File` closes it as well |
+| Must be finished by a decision: a transaction, a request that needs an answer | `private deinit()` | `free()` and `freeDeep()` on it are compile-time errors, and so is `freeDeep()` on an object that contains one. Only its consuming methods end it |
 
 ---
 
@@ -790,33 +872,14 @@ tx.rollback()      // ❌ 'tx' was consumed by 'commit'
 
 ## 10. Properties (Fields with Accessors)
 
-Properties expose accessor-backed values that look like fields at the call site but compile to explicit getter/setter methods. There is no implicit backing field — the accessors are the property.
+**Most classes need only fields.** `var port: int` is read and written directly, `val port: int` is read-only, and `var count: int => { private set }` can be written only by its own class (§10.1). None of them needs a getter or a setter, and adding logic later does not change the callers, because a property is used exactly like a field.
 
-**Syntax:**
+A **property** is for a value that is computed when it is read, or checked when it is written. It looks like a field at the call site and compiles to methods:
 
-```bestie
-val name: str => { get }
-var age: int => { get; set }
-```
+* A `val` property has a `get` body.
+* A `var` property has a `get` body and a `set` body.
 
-* `val` properties expose a `get` accessor only (read-only).
-* `var` properties expose both `get` and `set` accessors (read/write).
-
-**Rules:**
-
-* Properties compile to methods — there is no backing field magic
-* No implicit backing fields are generated
-* Ownership rules apply
-
-**Ownership example:**
-
-```bestie
-val own address: Address => { get }
-```
-
-**Accessors with a body (`get` / `set` logic):**
-
-The shorthand forms above declare accessors with no logic. When a property needs to compute a value, validate an assignment, or wrap an explicit field, each accessor may instead be given an explicit **body**. Because Bestie generates no implicit backing field, a bodied accessor operates over state the class declares itself — a bodied property is either **computed** (derived from other fields) or a **validating wrapper** around an explicit private field.
+**There is no hidden storage.** A property has no field of its own, so each accessor has a body that says where the value comes from. A property either is **computed** from other fields, or **guards** a private field that the class declares. An accessor without a body, such as `=> { get; set }`, is a compile-time error: it would name a value that is kept nowhere. Write a plain field. (`=> { private set }` is not an accessor. It limits who may write a field, §10.1.)
 
 ```bestie
 class Temperature {
@@ -843,13 +906,13 @@ class Temperature {
 * The `get` body must `return` a value of the property's declared type.
 * The `set` body receives the incoming value as a parameter — `set(value) { ... }`. The parameter name is chosen by the author (`set(v)` is equally valid).
 * A `val` property may declare a `get` body only. A `var` property may declare both a `get` and a `set` body.
-* Bodied accessors reference explicit fields — there is **no implicit backing field**. A computed property that only reads other fields declares no field of its own; a stored/validated property declares its own (typically `private`) field.
 * An accessor body follows normal method rules (ownership, visibility, static dispatch). Accessors are **not** `virtual`.
-* Shorthand (`=> { get }` / `=> { get; set }`) and bodied accessors may be mixed within the same class as appropriate — use the shorthand for trivial exposure and a body only where logic is required.
+* A `get` returns a copyable value, a view, or a `ptr<T>`. To show an object that the class owns, return its address: `val home: ptr<const Address> => { get { return this._home.address() } }`. New text or a new object comes from a method, not a property, because the caller has to free it.
+* A `get` cannot fail with an error, and neither can a `set`. An assignment that can be refused for a reason the caller should handle is a method: `try server.setPort(n)`.
 
 **Allowed contexts:**
 
-* Allowed in classes and singleton classes
+* Allowed in classes
 * Allowed in inner classes
 * Forbidden in protocols
 * Discouraged in `data`/`value` classes (prefer direct fields)
@@ -1032,7 +1095,7 @@ The generated memberwise initializer already provides everything a header constr
 
 ### 11.5 Multiple `init()` Overloads
 
-A class may declare multiple `init()` overloads, distinguished by parameter types (standard overload resolution applies).
+A class may declare multiple `init()` overloads, distinguished by their parameters. A call chooses one by the rules of §2.1.
 
 ```bestie
 class Server {
@@ -1077,7 +1140,7 @@ class Connection {
     }
 }
 
-val conn = Connection.new("localhost", 9000) catch |err| { ... }
+val own conn = Connection.new("localhost", 9000) catch |err| { ... }
 ```
 
 Rules:
@@ -1236,6 +1299,7 @@ c.free()    // runs c.deinit(), then releases c's storage
 
 **Rules:**
 
+* **`private deinit()` keeps `free()` and `freeDeep()` for the class itself.** Outside it both are a compile-time error, and the object ends only through a consuming method (§9.1.1), as a `thread` ends with `join` or `detach`. The body may be empty.
 * `deinit()` takes no parameters and declares no return type. It **cannot** be fallible (no `! ErrorSet`); an unrecoverable cleanup problem must `panic`.
 * `deinit()` runs when `free()` or `freeDeep()` is explicitly called on a live, fully-constructed instance. It is **not** called at scope exit, and the compiler still requires explicit discharge of every ownership obligation (`memory.md` §7.4).
 * **Execution order** — `x.freeDeep()`: (1) run `x.deinit()`; (2) drop `own` fields in **reverse** declaration order; (3) release `x`'s own storage. `x.free()`: run `x.deinit()`, then release only `x`'s storage — its direct `own` fields must already have been discharged (`memory.md` §7.1).

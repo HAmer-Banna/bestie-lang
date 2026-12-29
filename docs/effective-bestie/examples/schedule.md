@@ -17,7 +17,7 @@ import example.schedule
 
 Almost every backend runs work on a clock: expiring sessions, sending digests, refreshing caches, compacting tables. `schedule` covers that with a few annotations and a small runtime, and it is a second example — after `example/web` — of a framework built entirely on processors (`core/metaprogramming.md`).
 
-It is an **in-process** scheduler. It is not a distributed task queue like Celery or Sidekiq: those need a broker, a persistence model, and a worker fleet, which are infrastructure choices, not language ones. `schedule` defines the `JobStore` protocol (§7) so third-party packages can add Redis- or Postgres-backed coordination, and so a fleet of instances can run each job once per tick.
+It is an **in-process** scheduler. It is not a distributed task queue like Celery or Sidekiq: those need a broker, a persistence model, and a worker fleet, which are infrastructure choices, not language ones. `schedule` defines the abstract class `JobStore` (§7) so third-party packages can add Redis- or Postgres-backed coordination, and so a fleet of instances can run each job once per tick.
 
 ## Layering
 
@@ -139,12 +139,12 @@ A run-time cron string can be wrong, so `scheduler.cron` returns `void ! CronErr
 By default the scheduler keeps its state in memory: last-run times are lost on restart, and every process runs every job. A `JobStore` changes both:
 
 ```bestie
-protocol JobStore {
+abstract class JobStore {
     // Claim the run of `job` at `scheduledAt` for this instance, for at most `lease`.
     // Returns false if another instance already holds it.
-    fun tryAcquire(job: str, scheduledAt: Instant, lease: Duration): bool ! StoreError
-    fun complete(job: str, scheduledAt: Instant, outcome: RunOutcome): void ! StoreError
-    fun lastRun(job: str): Instant ? ! StoreError
+    abstract fun tryAcquire(job: str, scheduledAt: Instant, lease: Duration): bool ! StoreError
+    abstract fun complete(job: str, scheduledAt: Instant, outcome: RunOutcome): void ! StoreError
+    abstract fun lastRun(job: str): Instant ? ! StoreError
 }
 
 val own scheduler = Scheduler.new(store: PostgresJobStore.new(pool: pool))
@@ -153,7 +153,7 @@ val own scheduler = Scheduler.new(store: PostgresJobStore.new(pool: pool))
 * With a shared store, several instances of a service run each job **once per scheduled time**: the instance whose `tryAcquire` succeeds runs it, and the others skip. No leader election is needed.
 * A lease that expires without `complete` — the instance died — makes the run available again, so `Misfire` applies to it.
 * `lastRun` survives restarts, so `previousRun` and `Misfire.CatchUp` work across deploys.
-* `example/schedule` ships only `MemoryStore`. Store implementations for Redis, PostgreSQL, and others are third-party packages, written against this protocol.
+* `example/schedule` ships only `MemoryStore`. Store implementations for Redis, PostgreSQL, and others are third-party packages, written against this class.
 
 ## 8. Testing
 

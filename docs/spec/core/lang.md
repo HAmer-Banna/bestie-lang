@@ -144,7 +144,7 @@ Case in Bestie carries facts a reader can check at a glance. For a type, it says
 Rules:
 
 * **Acronyms are words.** `HttpClient`, `IpAddress`, `IoError`, `toUInt8` — never `HTTPClient` or `IOError`.
-* **A value takes its own case, not its type's.** `val ls = List<int>.new()` is camelCase, and so is the module-level `heap` (`lib/allocators.md` §4a.3); its type `Heap` is PascalCase.
+* **A value takes its own case, not its type's.** `val own ls = List<int>.new()` is camelCase, and so is the module-level `heap` (`lib/allocators.md` §4a.3); its type `Heap` is PascalCase.
 * **A module-level `val` is camelCase like any other `val`.** It is a binding with storage, and it may hold state that changes, such as an `Atomic<T>` or a `global<T>`. Only a `const` is a fixed value the compiler can substitute at each use (§4.1), and only a `const` is written in capitals.
 * **Promotion keeps the name stable.** A type that moves between layers keeps its spelling except for this one rule; that is why lib types are PascalCase even when used everywhere — they need an import, and the case says so.
 
@@ -155,12 +155,12 @@ Reserved in every position. None may be used as an identifier:
 ```
 and         as          break       case        catch       class
 const       continue    defer       deinit      else        enum
-ext         false       for         fun         if          impl
-import      in          init        is          move        not
-or          own         package     permits     private     protected
-public      protocol    ref         return      sealed      super
-switch      this        threadlocal true        try         val
-var         when        while       _
+errdefer    ext         false       for         fun         if
+impl        import      in          init        is          move
+not         or          own         package     permits     private
+protected   public      protocol    ref         return      sealed
+super       switch      this        threadlocal true        try
+val         var         when        while       _
 ```
 
 **Contextual keywords** have meaning only in one position and remain usable as identifiers elsewhere:
@@ -172,7 +172,7 @@ var         when        while       _
 | `fn` | function-type prefix (`fn`, `fn[]`, `foreign fn`) | `fp.md` §6.1 |
 | `type` | newtype declaration, `type X as Y` | §6.1 |
 | `errors` | error-set declaration, `errors X { … }` or `errors X = A \| B` | `exceptions.md` §2.1, §3.1 |
-| `foreign` | before `fun`, `val`, `var`, or `fn`, with an optional ABI tag | `api/foreign.md` §4, `freestanding.md` §6.2, `fp.md` §6.6 |
+| `foreign` | before `fun`, `val`, `var`, `class`, or `fn`, with an optional ABI tag | `api/foreign.md` §4, `freestanding.md` §6.2, `fp.md` §6.6 |
 | `data` · `value` | before `class` | `oop.md` §3.1, §3.2 |
 | `open` · `abstract` | before `class` | `oop.md` §3.5, §3.6 |
 | `immutable` | before `class`; collection variation | `immutability.md` §2 |
@@ -205,7 +205,22 @@ val b = 2
 if (ready) { start(); log("started") }    // ; separates, does not terminate
 ```
 
-A trailing `;` at the end of a line is legal but not idiomatic, and `bestie fmt` removes it. A line ending with an open delimiter (`(`, `[`, `{`) or a binary operator continues onto the next line, so an expression may be wrapped freely.
+A trailing `;` at the end of a line is legal but not idiomatic, and `bestie fmt` removes it. A statement continues onto the next line in two cases, so an expression may be wrapped freely:
+
+* **The line cannot end there.** It ends with an open delimiter (`(`, `[`, `{`), a comma, or a binary operator.
+* **The next line cannot begin a statement.** It starts with `.`, `?.`, `?:`, `catch`, `else`, `and`, or `or`. Comments and blank lines may stand between.
+
+```bestie
+val own names = users.asSequence()
+    .filter(u => u.active)
+    .map(u => u.name.toStr())
+    .toList()
+
+val port = parsePort(text)
+    catch 8080
+```
+
+No statement begins with one of those tokens, so the rule never joins two statements by accident. A line that starts with `-`, `(`, or `[` **does** begin a new statement: put a binary `-` at the end of the line before it.
 
 #### 3.1.6 String Literals
 
@@ -279,6 +294,15 @@ const BUFFER_SIZE: int = MAX_CONNECTIONS * 64   // other consts allowed
 * `@pure` function calls where all arguments are `const` — the call is evaluated at compile time and the result becomes the constant's value. A constructor marked `@pure`, named or not, counts as such a function (`oop.md` §11.12)
 * When such a call can fail, a failure is a **compile-time error** at the declaration. The constant therefore has the plain type `T`, not `T ! E`, and no `try` is written
 
+**Which types may be `const`.** Any type whose whole value can be computed by the compiler and stored in read-only memory:
+
+* Primitives, `str` and `own str`, tuples, `range<T>`, `enum`, `value class`, `data class`, `array<T>[N]`, and `T ?`, when every part is such a type too
+* A collection written as a literal (`lib/collections.md` §5.2)
+* An object of a `class` made by a `@pure` constructor, when everything it owns is constant as well: `const DATE = Regex.compile("…")`
+* `ptr<T>` at a fixed address
+
+A `const` object lives in `.rodata` for the whole program. It has no owner, so it is written without `own` and is never moved or freed. Its `.address()` is a `ptr<const T>`, and calling a method that writes the object, or anything the object owns, is a compile-time error. A type that exists to be changed (`Atomic<T>`, `global<T>`) and a type that holds a `ref` cannot be `const`.
+
 **Valid scopes:**
 
 | Scope | Behavior |
@@ -326,6 +350,13 @@ val limits : List<int>.immutable = ...   // ✅ mutation API unavailable
 val cache  : List<int>           = ...   // ❌ file-level val must be immutable
 ```
 
+**No code runs to initialize a file-level `val`.** Its initializer must be one of these:
+
+* a constant expression (§4.1), which includes `Atomic<T>.new(…)` and `global<T>.new(…)` with constant arguments, and a memberwise `init` whose arguments are constant
+* the address of a function or of another module-level `val`, which the linker fills in (`freestanding.md` §6.2)
+
+The value is therefore complete before the first instruction of the program. There is no initialization order between files or modules, no initializer that can fail, and nothing to tear down at the end. Two tables may hold each other's address; two values that need each other's *value* are a compile-time error that shows the cycle. What is known only at run time, such as a configuration or a connection, is created in `main` and passed down. Being static data, a file-level `val` has no owner and is written without `own`.
+
 > **Two axes of `val` — binding vs. field.** The `val` keyword is used in two distinct positions, and they mean different things:
 > * **`val` binding** (`val x = ...`) — the *binding* cannot be rebound. For a value type the binding *is* the value, so the value is frozen as well, and `.address()` gives a `ptr<const T>`. For a `class` the binding only names the object: the object can still change, and `.address()` gives a `ptr<T>` (`core/memory.md` §8.3).
 > * **`val` field** (`val own name: str` in a class / `data class` body) — the *field* itself cannot be mutated after construction. Field-level immutability is defined in `core/oop.md` (field declarations and accessors) and summarized per type in `core/immutability.md`.
@@ -342,14 +373,15 @@ val cache  : List<int>           = ...   // ❌ file-level val must be immutable
 
 Allowed only:
 
-* Local variables
-* Class properties with explicit accessors
+* Local variables, and parameters that the function changes for itself (`memory.md` §6.1)
+* Fields and properties of a `class` or a `value class`. A `val` of a `value class` freezes its `var` fields too (`immutability.md` §4)
+* `threadlocal var` (`concurrency.md` §7) and `foreign var` (`freestanding.md` §6.2), which are the only two forms at file scope
 
 Disallowed:
 
-* File scope
+* File scope in any other form
 * Protocols
-* `data`, `value`, and `enum` declarations
+* `data class`, `immutable class`, and `enum` declarations
 
 ---
 
@@ -375,6 +407,7 @@ Tuples are **first-class heterogeneous value types**.
 
 ```bestie
 val (x, y, z) = (5, 6, 'c')
+val (own name, age) = readPerson()      // (own str, int): we own the text now
 ```
 
 Properties:
@@ -474,7 +507,7 @@ Properties:
 
 | Scope | Introduced by | Notes |
 | ----- | ------------- | ----- |
-| Module / file | top of a file | `var` is forbidden here; file-level `val` must have an immutable type (§4.2) |
+| Module / file | top of a file | `var` is forbidden here except as `threadlocal var` or `foreign var` (§4.3); file-level `val` must have an immutable type (§4.2) |
 | Type body | `class` / `data class` / `protocol` / `enum` | members and `const`s live in the type namespace |
 | Function | `fun` parameter list + body | parameters live in the function's top scope |
 | Block | `{ ... }` | including `if`/`switch`/loop bodies and function-literal bodies |
@@ -665,7 +698,7 @@ Bestie uses the **binding's declared type** to resolve what a `{...}` or `{k: v,
 | Literal form | Inferred type | Example |
 | ------------ | ------------- | ------- |
 | `{v, v, ...}` | `array<T>` | `val s = {1, 2, 3}` → `array<int>` |
-| `{k: v, k: v, ...}` | the default `Map<K,V>` | `val m = {1: "a", 2: "b"}` → `Map<int, own str>` |
+| `{k: v, k: v, ...}` | the default `Map<K,V>` | `val own m = {1: "a", 2: "b"}` → `Map<int, own str>` |
 
 `{1, 2, 3}` without a type annotation is always an `array<int>`, never a `List` or `Set`. This is intentional: the default is the most efficient, lowest-overhead form.
 
@@ -677,13 +710,15 @@ When the desired type differs from the default, an explicit type annotation on t
 
 ```bestie
 val a = {1, 2, 3}                       // array<int>   — default
-val b : List<int>    = {1, 2, 3}        // List<int>    — explicit
-val c : Set<int>     = {1, 2, 3}        // Set<int>     — explicit (deduplicates)
-val d : Deque<int>   = {1, 2, 3}        // Deque<int>   — explicit
+val own b : List<int>    = {1, 2, 3}    // List<int>    — explicit
+val own c : Set<int>     = {1, 2, 3}    // Set<int>     — explicit
+val own d : Deque<int>   = {1, 2, 3}    // Deque<int>   — explicit
 
-val e = {1: "a", 2: "b"}               // Map<int, own str> — default representation
-val f : Map<int, own str>.linked = {1: "a"} // explicit variation (see lib/collections.md)
+val own e = {1: "a", 2: "b"}            // Map<int, own str> — default representation
+val own f : Map<int, own str>.linked = {1: "a"} // explicit variation (see lib/collections.md)
 ```
+
+An `array` is a value. Every other type here is a `class`, so the binding owns the new object and says `own` (`memory.md` §5.1).
 
 The annotation drives the entire resolution — no ambiguity, no implicit coercion between types.
 
@@ -692,14 +727,15 @@ The annotation drives the entire resolution — no ambiguity, no implicit coerci
 When only a variation needs to change (not the full type), the annotation can target just the variation:
 
 ```bestie
-val g : Map<own str, int>.tree = {"x": 1, "y": 2}   // tree-backed map from literal
-val h : List<int>.linked  = {1, 2, 3}           // linked list from literal
+val own g : Map<own str, int>.tree = {"x": 1, "y": 2}   // tree-backed map from literal
+val own h : List<int>.linked  = {1, 2, 3}               // linked list from literal
 ```
 
 #### Rules
 
 * Without a type annotation, `{v, ...}` **always** resolves to `array<T>` — never `List`, `Set`, or `Deque`
 * Without a type annotation, `{k: v, ...}` **always** resolves to `Map<K,V>` in its default representation
+* `{}` is an empty collection of the annotated type. With no type to go by, it is a compile-time error
 * The compiler never silently picks a different collection type from a literal — it either uses the annotation or the default
 * A mismatched annotation is a compile-time error: `val x : Set<int> = {1: 2}` is rejected because a map literal cannot satisfy a `Set<int>` type
 * A string literal in a collection literal is an `own str` element, with no copy, because constant text can be owned for free (`types.md` §3). In an `array` it is a `str`: `{"a", "b"}` is an `array<str>`
@@ -729,7 +765,7 @@ type Seconds as float64
 * `X` is a distinct type from `Y` — they cannot be used interchangeably
 * No implicit conversion in either direction
 * Zero runtime overhead — same memory layout as `Y`
-* `X` automatically inherits all methods and operators of `Y`
+* `X` automatically inherits all methods and operators of `Y`. An operator that gives a `Y` for two `Y`s gives an `X` for two `X`s; a method keeps the signature it was declared with. A type with a range is different (§6.2, *Arithmetic*)
 * `X` may implement additional protocols
 
 **Casting:**
@@ -810,6 +846,26 @@ An inline constraint is an anonymous constrained type. The same construction and
 
 ---
 
+#### Arithmetic
+
+**The result of arithmetic on a constrained type is the underlying type**, because the result may be outside the range:
+
+```bestie
+type Port as uint16 in 1..=65535
+
+val port = 8080 as Port
+val next = port + 1                       // uint16, not Port
+val ok: Port = try ((port + 1) as Port)   // checked once, where the range matters again
+
+port < 1024                               // comparisons work as before
+```
+
+* Both operands have the same constrained type, or one is a literal, which takes the underlying type.
+* `var p: Port` has no `p += 1`: the sum is a `uint16`. Write the conversion.
+* The compiler still knows the ranges of the operands. The sum of two `int32 in 0..=100` cannot overflow, so no overflow check is emitted.
+
+---
+
 After construction, the range is a fact the compiler uses: one check at the construction site, then no repeated checks, possible bounds-check elimination, niche tags, and overflow proofs. That is a compiler obligation, not something you write. See `docs/compiler/compiler-architecture.md` (layout compaction).
 
 #### Rules
@@ -877,7 +933,7 @@ fun <T ext Animal impl Printable, Serializable> describe(t: ptr<const T>): own s
 **Multiple type parameters:**
 
 ```bestie
-fun <K impl Hashable, V> lookup(m: ptr<const Map<K, V>>, key: K): V ?
+fun <K impl Hashable, V> lookup(m: ptr<const Map<K, V>>, key: Read<K>): Read<V> ?    // Read: lib/utils.md §2.4
 ```
 
 **Constraints on types and protocols:**
@@ -900,9 +956,10 @@ Rules:
 * Comma continues the current `impl` or `ext` group
 * A new `impl` / `ext` keyword starts a new group
 * All constraints are AND semantics — every constraint must be satisfied
+* **A type parameter may have a default**, written after `=`: `protocol Addable<T = Self, R = Self>`. Parameters with a default come last, and a use may leave them out. `Self` is the type that implements the protocol. So `T impl Comparable` means `T impl Comparable<T>`, and `T impl Addable` means that adding two `T`s gives a `T`. A default is used only for an argument that nobody wrote in a **type**; for a function call, the arguments are inferred as below, and a parameter that cannot be inferred is still an error
 * Violations are **compile-time errors**
 * A plain parameter `x: T` is a copy, so the function accepts only copyable types there. `x: ptr<const T>` accepts every type, and is the form for code that only reads (`memory.md` §6.1)
-* No runtime dispatch introduced — still fully monomorphized
+* No runtime dispatch introduced — still fully monomorphized. For this reason a `virtual` or `abstract` method has no type or value parameters of its own (`oop.md` §6.1)
 * `stored T` — `T` may be any type except `void`. `stored` goes before the name, as `const` does for a value parameter (§7.2), and applies to that one parameter: `<K impl Hashable, stored V>`. A parameter with an `impl` or `ext` constraint does not take it, because `void` satisfies neither
 
 **`void` as a type argument.** A plain `<T>` accepts `void`, so one generic function covers callables that return a value and callables that return nothing. `void` is refused when the declaration stores or points at `T` (`ptr<T>`, `slice<T>`, `List<T>`, …), when `T` has an `impl` or `ext` constraint, or when it is declared `stored T`:
@@ -922,7 +979,7 @@ The full rules, including `enum`, `ptr`, and constraints, are in `types.md` §8.
 A type parameter may be named nowhere in the signature except inside another parameter's constraint. It is then **inferred from the constraint**, once the constrained parameter is known:
 
 ```bestie
-fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): List<R>
+fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): own List<R>
 
 val own ys = map(nums[..], x => x * 2)     // nums: List<int>
 // C = slice<int> — from the argument
@@ -1029,6 +1086,8 @@ val y = 3.14 as float32
 
 No implicit promotion. No suffix syntax — `as` keeps it consistent with the rest of casting.
 
+**A minus sign written directly before a number is part of the literal**, wherever a value may begin. So `-128 as int8`, `val x: int8 = -128`, `case -1`, and `-5.abs()` (which is `5`) mean what they look like. After an operand, `-` is subtraction: `n -1` is `n - 1`.
+
 A literal must fit the type it takes; one that does not is a compile-time error, never a truncation. A literal wider than 64 bits therefore needs a 128-bit context:
 
 ```bestie
@@ -1079,10 +1138,12 @@ val has = r.contains(42) // true
 ### 9.4 Rules
 
 * `range<T>` requires `T impl Comparable`
+* Only a range of integers or of `char` can be looped over and has a `length`. A `range<float64>` can be tested, `(0.0..1.0).contains(x)`, matched in a `case`, and used as a constraint (§6.2)
+* `0..=uint8.MAX` visits all 256 values and stops: the end of an inclusive range is never passed, so nothing overflows
 * Ranges are value types — copied on assignment, no allocation
 * Empty ranges are valid: `5..5` (exclusive) is empty
 * Reversed ranges (`10..0`) are empty, not an error
-* Ranges implement `Iterable<T>`
+* Ranges of integers and of `char` implement `Iterable<T>`; a `char` range skips the surrogate gap
 
 ---
 
@@ -1130,7 +1191,7 @@ fun main(args: slice<str>) {
 }
 ```
 
-Both forms are valid. Structured argument parsing lives in `bestie.api.cli`.
+Both forms are valid. Structured argument parsing lives in `bestie.lib.cli`.
 
 ### 11.2 Rules
 
@@ -1145,6 +1206,15 @@ fun main(args: slice<str>): void ! StartupError {
 }
 ```
 
+* When `main` returns an error, its `defer`s have run, one line that names the error is written to standard error, and the process ends with exit code `1`:
+
+```
+error: StartupError.PortInUse
+```
+
+* A `main` that returns normally ends with exit code `0`. Threads that are still running end with the process
+* To end with another code, call `exit(code)` (`api/os.md`)
+* Only the names of the errors `main` can return are kept in the binary, and `panic-info = "none"` (`tools/package-manager.md` §4.6) removes those too
 * `main` is the sole entry point — no `static void main` ceremony
 * `main` executes on the process entry OS thread with `thread` semantics
 
@@ -1223,6 +1293,15 @@ while (i < 10) {
 }
 ```
 
+**The variable of a counting `for`** is declared by the loop, so it needs no `var`:
+
+* Its type is the type of the first value, `int` for `i = 0`. Another type is written out: `for (i: uint8 = 0; i < n; i += 1)`.
+* It exists in the header and the body only. If an outer `i` exists, this one shadows it (§4.8.3).
+* **Only the header changes it.** In the body it is a `val`, so the compiler can prove an index in range once for the whole loop, and a reader finds every step in one place. A loop whose body decides the next step is a `while` with a `var`.
+* A lambda that captures `[i]` gets a copy, as with any value. `i.address()` is a `ptr<const int>`.
+
+In `for (x in xs)`, `x` is a `val` as well: a copy of a copyable element, or a second name for an object (`memory.md` §6.6).
+
 `while` also takes the `if`-let binding form. `while (val x = expr)` evaluates `expr` before every pass and stops at the first absent value, so a loop over a chain or a queue needs no sentinel and no separate test (`absence.md` §3.4):
 
 ```bestie
@@ -1259,6 +1338,8 @@ while (val job = queue.poll()) {
    }
    ```
 
+   **When the collection stores objects**, `next()` gives the address of each one, and `x` names the object at that address (`memory.md` §6.6): the body says `u.name`. This is the case when the type is declared as an `Iterable<Read<T>>` and `T` is an object (`lib/utils.md` §2.4), as every lib collection is. A `List<ptr<User>>` stores pointers, so there `x` is the pointer.
+
    `next()` returning absent (`T ?`, §21) ends the loop, via `?:` (`absence.md` §3.1). Because the desugaring is a static call on a concrete type, it is monomorphized and inlined like any other method — there is no dynamic dispatch and no allocation. This is the specified lowering, not a form you write by hand.
 
 3. **A type whose `next()` is fallible** — `fun next(): T ? ! E` (`types.md` §8.4). The loop must then be written **`try for`**, and the enclosing function must accept `E`:
@@ -1289,10 +1370,13 @@ while (val job = queue.poll()) {
 
    The `try` is mandatory rather than inferred because a loop that can exit early with an error is exactly the control flow `try` exists to make visible (`exceptions.md` §1). Letting plain `for` propagate silently would be the one place in Bestie where an error leaves a function unmarked.
 
+**A type that has `next()` itself** and no `iterator()` is walked directly: the loop calls `xs.next()`. This is the case for an object that is used up by reading it, such as a `DirIterator` or a database cursor, and for any iterator. A second loop over it goes on where the first one stopped.
+
 Anything else is a compile-time error:
 
 ```
-error: 'Foo' is not iterable — 'for/in' requires a 'fun iterator()' whose result has 'fun next(): T ?' or 'fun next(): T ? ! E'
+error: 'Foo' is not iterable — 'for/in' requires 'fun next(): T ?' or 'fun next(): T ? ! E',
+       on the type itself or on the result of its 'fun iterator()'
 ```
 
 **Where the protocols live.** The named protocols `Iterable<T>` and `Iterator<T>` are declared in `bestie.lib.utils`, and every lib collection implements them. Core does not need that import to compile a `for` loop — it requires the *shape* above, and a lib protocol is one way to have it. But because core names `iterator()` and `next()` here, **those two method names are frozen** (in both the infallible and fallible shapes): they are part of the language contract and cannot be renamed or removed while the loop keyword exists (see §27). Everything else about `Iterable` / `Iterator` remains lib's to evolve.
@@ -1386,7 +1470,7 @@ This differs deliberately from C, Java, and C#, where the same code would only l
 
 ```bestie
 for (path in paths) {
-    val f = try file.open(path)
+    val own f = try openFile(path)
     defer f.close()          // runs on the continue path too
     if (f.isEmpty()) {
         continue
@@ -1428,7 +1512,7 @@ Core owns the operator **inventory**, **precedence**, and **lowering**. Which ty
 | Arithmetic | `+` `-` `*` `/` `%` | `%` on integers only |
 | Unary | `-x` `~x` `not x` | Negate, bitwise complement, boolean not |
 | Overflow-explicit | `+%` `-%` `*%` · `+\|` `-\|` `*\|` · `+!` `-!` `*!` | Wrap / saturate / trap — §22.3 |
-| Comparison | `<` `<=` `>` `>=` | Total order required |
+| Comparison | `<` `<=` `>` `>=` | Numbers, `char`, `str`, `ptr<T>`, and types with `compareTo` (§15.3). For floats and NaN see `types.md` §2.4 |
 | Equality | `==` `!=` | §15.4 |
 | Logical | `and` `or` `not` | Words, not symbols. Short-circuiting |
 | Bitwise | `&` `\|` `^` `~` `<<` `>>` | Integers only; **not** overloadable |
@@ -1455,7 +1539,7 @@ Highest binding first. Operators in the same row have equal precedence.
 | - | --------- | ------------- |
 | 1 | `.` `[]` `()` `::` `?.` | left |
 | 2 | `as` | left |
-| 3 | `-x` `~x` `not x` · `try` | right (prefix) |
+| 3 | `-x` `~x` · `try` | right (prefix) |
 | 4 | `*` `/` `%` `*%` `*\|` `*!` | left |
 | 5 | `+` `-` `+%` `-%` `+\|` `-\|` `+!` `-!` | left |
 | 6 | `<<` `>>` | left |
@@ -1465,16 +1549,19 @@ Highest binding first. Operators in the same row have equal precedence.
 | 10 | `..` `..=` | none (non-associative) |
 | 11 | `<` `<=` `>` `>=` · `is` | none (non-associative) |
 | 12 | `==` `!=` | none (non-associative) |
-| 13 | `and` | left |
-| 14 | `or` | left |
-| 15 | `catch` · `?:` | left · right |
-| 16 | `=` `+=` `-=` … | right (statement) |
+| 13 | `not x` | right (prefix) |
+| 14 | `and` | left |
+| 15 | `or` | left |
+| 16 | `catch` · `?:` | left · right |
+| 17 | `=` `+=` `-=` … | right (statement) |
 
 Notes:
 
 * **Comparison and equality are non-associative.** `a < b < c` is a compile-time error, not a silently wrong `(a < b) < c`. The same applies to `a == b == c` and `0..5..10`.
 * **`as` binds tighter than arithmetic**, so `x + 10.0 as Meters` is `x + (10.0 as Meters)`.
 * **In `x is T as c`, the `as c` belongs to `is`.** What follows `is` is a type, so there is nothing to cast, and `s is Circle as c and c.radius > 10.0` is `(s is Circle as c) and (c.radius > 10.0)`.
+* **`not` binds looser than a test and tighter than `and`**, so it reads like the sentence: `not s is Circle` is `not (s is Circle)`, `not a == b` is `not (a == b)`, and `not ready and open` is `(not ready) and open`.
+* **`try` and `catch` are never used on the same call.** `try` binds first and has already sent the error to the caller, so `try f() catch …` has nothing left to catch and is a compile-time error. Write `f() catch …`.
 * **`try` binds to the following postfix expression**, so `try f(x) + 1` is `(try f(x)) + 1`, and `try it.next() ?: break` is `(try it.next()) ?: break`.
 * **`?:` is right-associative and nearly the loosest operator**, so `a ?: b ?: c` tries each in turn and `a ?: b + 1` is `a ?: (b + 1)`.
 * **`?.` short-circuits the rest of the postfix chain**: in `x?.a.b()`, nothing after `?.` runs when `x` is absent.
@@ -1493,13 +1580,14 @@ An operator on a user-defined type lowers to a **method call**, resolved statica
 | `a / b` | `a.div(b)` |
 | `a % b` | `a.mod(b)` |
 | `-a` | `a.neg()` |
-| `a += b` | `a.addAssign(b)` |
-| `a -= b` | `a.subAssign(b)` |
-| `a *= b` | `a.mulAssign(b)` |
-| `a /= b` | `a.divAssign(b)` |
-| `a %= b` | `a.modAssign(b)` |
-| `a[i]` | `a.get(i)` |
-| `a[i] = v` | `a.set(i, v)` |
+| `a += b` | `a.addAssign(b)` — or `a = a.add(b)` when the type has no `addAssign` |
+| `a -= b` | `a.subAssign(b)` — or `a = a.sub(b)` |
+| `a *= b` | `a.mulAssign(b)` — or `a = a.mul(b)` |
+| `a /= b` | `a.divAssign(b)` — or `a = a.div(b)` |
+| `a %= b` | `a.modAssign(b)` — or `a = a.mod(b)` |
+| `a[i]` as a **place** | `a.at(i).val` — when the type has `at` |
+| `a[i]` | `a.get(i)` — when it does not |
+| `a[i] = v` | `a.set(i, v)` — when it does not |
 | `a == b` | `a.equal(b.address())` |
 | `a != b` | `not a.equal(b.address())` |
 | `a < b` | `a.compareTo(b.address()) < 0` |
@@ -1515,10 +1603,31 @@ Rules:
 * **`ptr<T>` supports only `==`, `!=`, and the ordering operators**, emitted directly as address comparisons (`memory.md` §8.7). It has no arithmetic operators: moving a pointer is `p.offset(n)` and measuring between two is `p.distanceFrom(q)` (`memory.md` §8.5.1 explains why).
 * **Bitwise and logical operators are not overloadable.** The bitwise set is defined on machine integers; `and` / `or` / `not` are boolean control flow whose short-circuiting a method call cannot express. There is no lowering row for them and no protocol to implement.
 * **Overflow-explicit operators are not overloadable.** `+%` / `+\|` / `+!` describe machine-integer behavior; on a user-defined type they are a compile-time error.
-* Using an operator on a type that provides no matching method is a compile-time error, never a fallback.
+* Using an operator on a type that provides no matching method is a compile-time error. The only choice the compiler makes is the one in the table for a compound assignment, and both forms mean the same.
 * Newtypes (`type X as Y`, §6.1) inherit `Y`'s operators, including whatever `Y` lowers to.
 
-**Where the protocols live.** The protocols that declare these methods — `Addable`, `Subtractable`, `Multipliable`, `Divisible`, `Modulable`, `Negatable`, `Indexable`, `IndexAssignable`, `Equable`, `Comparable` — are in `bestie.lib.utils`, and a type opts in by implementing them. Core defines only the mapping above. Because core names these methods, **`add`, `sub`, `mul`, `div`, `mod`, `neg`, the `*Assign` forms, `get`, `set`, `equal`, and `compareTo` are frozen** (§27); the protocols themselves stay lib's to extend.
+**Where the protocols live.** The protocols that declare these methods — `Addable`, `Subtractable`, `Multipliable`, `Divisible`, `Modulable`, `Negatable`, `Indexable`, `IndexAssignable`, `IndexPlace`, `Equable`, `Comparable` — are in `bestie.lib.utils`, and a type opts in by implementing them. Core defines only the mapping above. Because core names these methods, **`add`, `sub`, `mul`, `div`, `mod`, `neg`, the `*Assign` forms, `get`, `set`, `at`, `equal`, and `compareTo` are frozen** (§27); the protocols themselves stay lib's to extend.
+
+#### An element is a place
+
+An element of an `array` or a `slice` is a **place**: it can be read, assigned, pointed at, and used without copying it out. A collection gives its elements the same standing by declaring one method, `at`, which returns the address of an element:
+
+```bestie
+class List<T> {
+    fun at(index: int): ptr<T> { … }        // panics when index is out of bounds
+}
+
+users[0].name                  // reads one field; the User is not copied or moved
+users[0].address()             // ptr<User>
+points[i].x = 4                // writes one field in place
+counts[i] += 1                 // finds the element once
+```
+
+* `a[i]` stands for `a.at(i).val`, so everything a place allows is allowed, under the usual rules: a `val x = a[i]` copies a copyable element and is an error for a `class` (`memory.md` §6.6), assigning over an element that owns something is a leak error, and `move a[i]` needs an `own T ?` element (`memory.md` §5.2.1).
+* **The place is as writable as the collection.** When `a` cannot be changed, because it is `immutable`, a `const`, or reached through a `ptr<const …>`, the address is a `ptr<const T>`, also when `at` is called by name.
+* The address is used at once and not kept. Code that keeps it, with `.address()`, takes on the rule of every `ptr<T>`: a list that grows moves its elements.
+* **A type without `at` has no places**, only values: `a[i]` calls `get`, and `a[i] = v` calls `set`. That is right for a `Map`, where a key may be missing, for a bit set, whose elements have no address, and for a collection that locks on each access. `a[i] += v` is then one `get` and one `set`.
+* **Counting from the end**, `a[-i]`, works on an `array`, a `slice`, a `str`, and a type that has both `at(index: int)` and `size(): int`. It is `a[a.size() - i]` (`types.md` §5.4). On any other type `-i` is an ordinary index: `m[-1]` on a `Map<int, V>` looks up the key `-1`.
 
 ### 15.4 Equality
 
@@ -1559,11 +1668,30 @@ A derived structural `==` requires every field to be comparable; a field whose t
 * `offsetOf(T, field)` — compile-time byte offset of a field within `T`'s packed layout (`memory-layout.md` §4)
 * `reflect<T>()` — compile-time description of `T`'s fields, methods, and annotations, for generic code and processors (`metaprogramming.md` §2)
 
-All seven are resolved by the compiler and emit no code. `sizeOf`, `alignOf`, `strideOf`, and `offsetOf` are valid in `const` initializers and `when` conditions (§25.2).
+All of them are resolved by the compiler and emit no code, except `is`, which reads the object's type or tag when it is not known at compile time. `sizeOf`, `alignOf`, `strideOf`, and `offsetOf` are valid in `const` initializers and `when` conditions (§25.2).
 
 `offsetOf` reports the **compiler-chosen** offset, not the source declaration index — fields are reordered and packed (`memory-layout.md` §4). It is the supported way to compute a field address without hand-arithmetic, and it is what allocators, MMIO regions, and `@repr(C)` interop need.
 
 No hidden operator behavior.
+
+### 15.6 Evaluation Order
+
+**Everything is evaluated from left to right, in the order it is written.** C leaves this open, and the result can then differ between compilers. In Bestie a program has one meaning:
+
+| Form | Order |
+| ---- | ----- |
+| `a + b`, `a == b`, any binary operator | `a`, then `b`, then the operation |
+| `x.f(a, b)` | `x`, then `a`, then `b`, then the call |
+| `f(second: b(), first: a())` | `b()`, then `a()`: the order at the call, not in the declaration |
+| `(a, b)`, `{a, b}`, `{k: v}`, `"${a}${b}"` | Each part in turn |
+| `x[i] = v` | `x`, then `i`, then `v`. Then the element is found, its bounds are checked, and it is written |
+| `x[i] += v` | `x` and `i` **once**, then `v`. Then the element is found once, read, and written |
+| `a and b`, `a or b`, `a ?: b`, `f() catch b`, `x?.f(a)` | The left side; the rest only when it is needed |
+
+* The value of a variable is taken when it is reached: in `n + bump(n.address())`, the left `n` is the value before the call.
+* When a part does not complete, because a `try` fails or it panics, nothing to its right is evaluated.
+* Because `v` is evaluated before the element is found, `xs[0] = grow(xs.address())` never writes to a buffer that the call has replaced.
+* The compiler may still run things in another order, or at the same time, when the program cannot tell the difference. This costs nothing in practice: arithmetic on locals has no effects to observe.
 
 ---
 
@@ -1596,6 +1724,7 @@ Manual, deterministic memory model:
 
 * On a **stored slot** (field or collection element): `own` = we free, `ref` = we do not
 * On a **call**: copy a value (`T`), move (`own T`), or point (`ptr<T>`). `class` is not copyable
+* A local that owns an object says so: `val own u = User.new()`
 * `move` out of an `own T ?` field or element leaves it `absent`; `swap(a, b)` exchanges two places without creating or discharging an ownership obligation (`memory.md` §5.2.1)
 * `slice<T>`, `str`, and `fn[]` are the three fat views — none can be stored in an object on the heap or outlive what it views. `own str` owns its text (`types.md` §3)
 * First-class explicit low-level operations (`ptr`, FFI, manual free) — no `unsafe` block, just visible intent
@@ -1631,7 +1760,7 @@ Bestie avoids hidden null-like states and hidden exception flow.
 Mechanisms:
 
 * `T ?` — absence (core syntax), handled with `?:`, `?.`, and `if`-let — `absence.md`
-* `T ! E` — recoverable failure (core syntax), handled with `try` and `catch` — `exceptions.md`
+* `T ! E` — recoverable failure (core syntax), handled with `try` and `catch` — `exceptions.md`. `errdefer` cleans up when a function fails (§23.5)
 
 There is no second, named spelling. `T ?` and `T ! E` are the only forms — Bestie does not also ship `option<T>` / `result<T,E>` types, because two vocabularies for one representation is exactly the duplication the syntax exists to avoid.
 
@@ -1652,15 +1781,15 @@ val x: uint8 = 255
 val y = x + 1   // y = 0, always
 ```
 
-### 22.2 Signed Integers — Wrap in Release, Trap in Debug
+### 22.2 Signed Integers — Wrap in Release, Trap in Debug and Safe
 
-In release builds, signed overflow wraps (two's complement). No cost, no surprise.
-In debug builds, signed overflow traps at runtime to surface bugs early.
+In `release` builds, signed overflow wraps (two's complement). No cost, no surprise.
+In `debug` and `safe` builds, signed overflow traps at run time: `debug` to surface bugs early, `safe` for programs that ship with the checks.
 
 ```bestie
 val x: int8 = 127
-val y = x + 1   // release: y = -128
-                // debug:   runtime trap
+val y = x + 1   // release:     y = -128
+                // debug, safe: runtime trap
 ```
 
 Build mode is one of `debug`, `release`, or `safe` (`exceptions.md` §4.2). Core defines what each mode means; the toolchain decides which one is active for a given build — see `tools` and `modules-and-packaging.md` §3.2 for how a project selects it. No per-expression overhead in release.
@@ -1693,6 +1822,26 @@ Rules:
 * No hidden branching in release for `+%` and `+|`
 * `+!` compiles to a checked instruction; cost is explicit and local
 
+### 22.4 Division, Remainder, and Shifts
+
+These have edge cases that C leaves undefined. In Bestie each has one result, on every target:
+
+| Expression | Result |
+| ---------- | ------ |
+| `a / b` on integers | Rounds toward zero: `-7 / 2` is `-3` |
+| `a % b` | Has the sign of `a`: `-7 % 2` is `-1`. `(a / b) * b + a % b == a` always holds |
+| `a / 0`, `a % 0` on integers | **Panics**. A constant `0` is a compile-time error |
+| `int32.MIN / -1`, `-int32.MIN` | An overflow, by §22.2: `int32.MIN` in release, a trap in debug and safe |
+| `int32.MIN % -1` | `0` |
+| `a / 0.0` on floats | IEEE 754: an infinity or NaN. Never a panic |
+| `a << n` | Moves the bits up and drops those that leave the type. Never an overflow |
+| `a >> n` | Fills with the sign bit on a signed type and with zero on an unsigned one |
+| `a << n`, `a >> n` with `n` negative or at least the width of `a` | **Panics**. A constant `n` out of range is a compile-time error |
+
+* A shift gives the type of its left operand. The count may be any integer type.
+* **A check is emitted only where it is needed.** A constant divisor or count needs none. Nor does a count whose range is known: `x << (n & 31)` on a `uint32` is a single shift instruction, and so is a count of type `uint8 in 0..=31`. A division tests for `-1` only when the operands are signed and the divisor is not a constant.
+* For a remainder that is never negative, as in clock arithmetic, use `a.floorMod(n)` from `bestie.lib.math` (`lib/math.md` §4a.1).
+
 ---
 
 ## 23. `defer`
@@ -1705,7 +1854,7 @@ It is compile-time lowered. There is no runtime mechanism, no allocation, and no
 
 ```bestie
 fun readConfig(path: str): own str ! IoError {
-    val f = try file.open(path)
+    val own f = try openFile(path)
     defer f.close()              // runs on every exit path
 
     return try f.readAll()
@@ -1717,11 +1866,11 @@ fun readConfig(path: str): own str ! IoError {
 Multiple `defer` statements in the same scope run in **reverse declaration order**:
 
 ```bestie
-val db = try db.connect()
-defer db.close()          // runs second
+val own src = try openFile(from)
+defer src.close()         // runs second
 
-val tx = try db.beginTx()
-defer tx.rollback()       // runs first
+val own dst = try openFile(to)
+defer dst.close()         // runs first
 ```
 
 ### 23.3 Defer Inside Loops
@@ -1730,7 +1879,7 @@ defer tx.rollback()       // runs first
 
 ```bestie
 for (item in items) {
-    val f = try file.open(item.path)
+    val own f = try openFile(item.path)
     defer f.close()       // closes after each iteration
     process(f)
 }
@@ -1743,8 +1892,37 @@ This includes iterations cut short by `continue`, and the final iteration when a
 * `defer` executes at the end of its **enclosing scope block**, not the function
 * `defer` body cannot use `return`, `try`, `break`, or `continue` — a deferred statement runs *during* a scope exit and may not start another one
 * `defer` captures the variables it references **by binding** at declaration time
+* A deferred statement must handle its own error: `defer log.flush() catch |e| { }`
+* A deferred `x.free()`, `x.freeDeep()`, or consuming method (`oop.md` §9.1.1) is the discharge of `x`. Moving or freeing `x` anywhere else in the scope is a double-free error. If `x` is handed on when all goes well, use `errdefer`
 * Multiple defers in one scope execute **LIFO**
 * Compile-time lowered — no runtime mechanism
+
+### 23.5 `errdefer` — Clean Up Only on Failure
+
+Often an object is built in steps and then handed on. If a step fails, the object must be freed; if all succeed, it must not be. `defer` runs in both cases, so there is `errdefer`, which runs **only when the scope is left with an error**:
+
+```bestie
+fun loadUser(db: ptr<Database>, id: int): own User ! DbError {
+    val own user = User.new(id: id)
+    errdefer user.freeDeep()               // runs if a step below fails
+
+    try db.val.readProfile(user.address())
+    try db.val.readRoles(user.address())
+    return user                            // success: the caller owns it
+}
+```
+
+Without it, each `try` would need its own `catch` block that frees `user` and returns the error again, and a later step would be easy to forget.
+
+**It runs** when a `try` in the scope fails, and when `return` gives an error, as `return DbError.NotFound` and `return e` in a `catch` do. It does not run on a normal `return`, on an absent result, on `break` or `continue`, or on a panic.
+
+**Rules:**
+
+* `defer` and `errdefer` of one scope run together, in reverse order of declaration.
+* For ownership, `errdefer x.freeDeep()` discharges `x` on the error paths only. On every other path `x` must still be returned, moved, or freed, and the compiler checks it.
+* **Once `x` has been moved, freed, or ended by a consuming method, its `errdefer` no longer applies**, because there is nothing left to clean up. So `errdefer tx.rollback() …` and a later `try tx.commit()` go together, also when `commit` itself fails. The compiler knows this at each exit, so there is no flag at run time. When `x` may or may not have been moved at an exit, that is a compile-time error, like any other use of it.
+* The other rules of §23.4 hold: no `return`, `try`, `break`, or `continue` inside, and an error of its own must be handled. The first error is the one that is returned.
+* It is allowed only in a function that can return an error.
 
 ---
 
@@ -1766,6 +1944,23 @@ switch (status) {
 ```
 
 `_` is the wildcard — matches anything, must come last.
+
+A value pattern is a literal (a number, `char`, `str`, or `bool`) or the name of a `const`. A name in a pattern is always compared; only `val` makes a new one. So `case MAX_SIZE =>` tests for `MAX_SIZE`, and cannot capture the subject by mistake.
+
+**Several patterns may share one case**, separated by commas:
+
+```bestie
+switch (c) {
+    case ' ', '\t', '\n'     => skip()
+    case '0'..='9', '_'      => number()
+    case 'a'..='z', 'A'..='Z' => name()
+    case _                   => fail()
+}
+```
+
+* The case runs when any of its patterns matches. A guard (§24.6) comes after the last one and applies to all of them.
+* When a pattern binds names, every pattern of that case must bind the same names with the same types: `case Shape.Square(val w), Shape.Row(val w) => …`.
+* For exhaustiveness, each pattern counts as if it had its own case.
 
 ---
 
@@ -2145,9 +2340,12 @@ What it does do is **freeze the name**. A symbol that a normative core rule depe
 | `add` `sub` `mul` `div` `mod` `neg` | §15.3 — operator lowering | `bestie.lib.utils` |
 | `addAssign` `subAssign` `mulAssign` `divAssign` `modAssign` | §15.3 — compound assignment lowering | `bestie.lib.utils` |
 | `get(index)` / `set(index, value)` | §15.3 — `a[i]` and `a[i] = v` | `bestie.lib.utils` |
+| `at(index): ptr<T>` | §15.3 — `a[i]` as a place | `bestie.lib.utils` (`IndexPlace<I, T>`) |
+| `size(): int` | §15.3 — `a[-i]` on a type with `at` | `bestie.lib.collections` |
 | `equal(other: ptr<const T>): bool` | §15.3, §15.4 — `==` and `!=` | `bestie.lib.utils` (`Equable<T>`) |
 | `compareTo(other: ptr<const T>): int` | §15.3 — `<` `<=` `>` `>=`; §9.4 — `range<T>` bounds | `bestie.lib.utils` (`Comparable<T>`) |
 | `hash(): int` | §5.4 — default `Map` literal inference | `bestie.lib.utils` (`Hashable<T>`) |
+| `Read<T>` | §13 — a loop over objects | `bestie.lib.utils` |
 | `List<T>` | §5.3, §5.4 — literal type annotation | `bestie.lib.collections` |
 | `Map<K,V>` | §5.3, §5.4 — default inference for `{k: v}` literals | `bestie.lib.collections` |
 

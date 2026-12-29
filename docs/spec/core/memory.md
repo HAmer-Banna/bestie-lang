@@ -320,6 +320,16 @@ Rules:
 * Moved-from bindings are invalid and cannot be used
 * Ownership back-links must use a `ref` field or `ptr`, not `own`
 
+**A binding that receives an object says `own`.** `val own u = User.new()` shows at a glance that this name must be freed, moved, or returned, and leaving `own` out is a compile-time error that offers it:
+
+| The value is | Write |
+| ------------ | ----- |
+| A `class` object: from `.new`, a named constructor, a collection literal, or a function returning `own T` | `val own u = …` |
+| New text | `val own s = …` (`types.md` §3) |
+| A type that is move-only by its declaration: an `enum` or a `data class` that owns something (§4.3, §4.4) | `val r = …` — the type already says it |
+| Anything copyable | `val n = …` |
+| A `const`, or a module-level `val` | No `own`: static data has no owner (`lang.md` §4.1, §4.2) |
+
 In ownership-validated code, every successful `new()` creates exactly one **ownership obligation**.
 The compiler tracks that obligation flow-sensitively until it is discharged exactly once by one of these actions:
 
@@ -340,8 +350,8 @@ This guarantee applies to code that stays within `own` accounting. Explicit low-
 Ownership may be transferred via `move`:
 
 ```bestie
-own a = User.new()
-own b = move a
+val own a = User.new()
+val own b = move a
 ```
 
 After move:
@@ -640,6 +650,7 @@ student.freeDeep()
 * Skips all `ref` fields
 * Releases the object's own storage last
 * On a value whose type is a base class, does all of this for the object's real type (§6.7)
+* Is a compile-time error when the object, or anything it owns, has a `private deinit()` (`oop.md` §9.1.1): such an object is ended by its own methods
 
 The behavior of `freeDeep()` is **entirely determined at compile time**.
 
@@ -684,6 +695,19 @@ fun good() {
     u.freeDeep()    // ✅ explicit discharge
 }
 ```
+
+**When a later step fails.** The obligation holds on every path, and a `try` is a path out of the function. An object that is built and then returned must therefore be freed when a step in between fails. `errdefer` says that in one line (`lang.md` §23.5):
+
+```bestie
+fun open(cfg: ptr<const Config>): own Session ! NetError {
+    val own s = Session.new(cfg)
+    errdefer s.freeDeep()     // without this line: leak error at the 'try' below
+    try s.handshake()
+    return s
+}
+```
+
+This is still the programmer's own `freeDeep()`, written where it can be read. The compiler adds nothing; it only checks that no path is missing.
 
 **Exception — construction failure cleanup:**
 
@@ -762,6 +786,7 @@ value.address()
 | An object of an `immutable class`, or an `.immutable` collection | `ptr<const T>` |
 | A field `x.f` of a value type | `ptr<F>` if `f` is `var` and `x` may be written; otherwise `ptr<const F>` |
 | An element `a[i]` of a value type | `ptr<T>` if `a[i] = v` is allowed; otherwise `ptr<const T>` |
+| An element `a[i]` of a collection, whatever `T` is | `ptr<T>` if the collection may be changed; otherwise `ptr<const T>`. The type must have places (`lang.md` §15.3), so a `Map` value has no address this way |
 | `this` | `ptr<T>` in a class; `ptr<const T>` in a value kind or an `immutable class`. Using it as a `ptr<T>` makes the method one that writes (§10.1.3) |
 | `Atomic<T>`, alone or inside `Isolated<…>` | `ptr<Atomic<T>>`, even for a `val` — being changed is its purpose, and its operations are its only writes |
 | `foreign var` / `foreign val` | `ptr<T>` / `ptr<const T>` |
@@ -1172,8 +1197,8 @@ Const and provenance rules:
 Runtime resources (files, sockets, etc.) are addressable:
 
 ```bestie
-val f = file.open()
-val p = f.address()   // ptr<const file>
+val own f = try openFile(path)
+val p = f.address()   // ptr<const File>
 ```
 
 Meaning:
@@ -1406,7 +1431,7 @@ The concrete type must be statically known at the point of assignment. This mean
 
 * `val own p: Printable = Circle.new()` — ✅ concrete type is known at compile time
 * `fun show(p: ptr<const Printable>)` — ✅ compiled once for each concrete type it is called with, like a generic function. A plain `p: Printable` accepts only copyable types (§6.1)
-* `List<own Printable>` containing mixed `Circle` and `Rectangle` — ❌ requires runtime polymorphism; use a sealed `open class` hierarchy with `virtual` instead
+* `val ref target: Printable` as a field, or `List<own Printable>` — ❌ a protocol cannot be stored (below)
 
 `.address()` on a protocol-typed variable resolves to the concrete type's pointer:
 
@@ -1415,11 +1440,57 @@ val own p: Printable = Circle.new(radius: 5)
 val addr = p.address()   // ptr<Circle> — Circle is a class, and the concrete type is known at compile time
 ```
 
+**A protocol is a constraint, not a storage type.** It says what a type can do. It does not say how large a value is or which function a call runs, so nothing can be laid out from it alone. It may therefore stand only where the compiler knows the concrete type:
+
+| Place | Allowed | Why |
+| ----- | ------- | --- |
+| Constraint: `<T impl Printable>` | ✅ | `T` is the concrete type |
+| Parameter: `p: ptr<const Printable>` | ✅ | The function is compiled for each type it is called with. Not in a `virtual` or `abstract` method (`oop.md` §6.1) |
+| Local or module-level binding with an initial value | ✅ | It has the type of that value, and keeps it: a `var` accepts only the same type later |
+| Result of a method that a protocol asks for, such as `fun iterator(): Iterator<T>` | ✅ | The body of each implementation has one concrete result type (`oop.md` §4). A `virtual` or `abstract` method cannot have such a result, because its overrides could differ |
+| **Field**, with `own`, `ref`, `ptr`, or none of them | ❌ | A class is laid out and compiled once |
+| **Element, payload, or type argument that is stored**: `List<own Printable>`, `array<Printable>[4]`, a payload of an `enum`, a part of a tuple | ❌ | The same |
+
+A `sealed protocol` (`oop.md` §12.2) is no exception: its types are known, but a value of one carries no tag.
+
+**To store one**, choose between two forms that already exist:
+
+```bestie
+// 1. A type parameter: the class is compiled for each type, and every call is direct
+class LineWriter<S impl Writer> {
+    val own sink: S
+}
+
+// 2. An abstract class: the class that stores it stays one type
+abstract class UserRepository {
+    abstract fun find(id: int): own User ?
+}
+class UserService {
+    val ref users: UserRepository        // one pointer
+}
+```
+
+| | Type parameter | `abstract class` |
+| - | -------------- | ---------------- |
+| Call | Direct, can be inlined | `virtual`; direct where only one implementation can be reached (`memory-layout.md` §7.3) |
+| Cost | One compiled copy for each type | The type word, 4 bytes in each stored object |
+| Different types in one collection | No | Yes |
+| Whoever stores the class | Names the type parameter too | Changes nothing |
+| Suits | Wrappers, containers, inner loops | Services, repositories, plug-in points |
+
+A class has only one base. A class that already has one, or that comes from another package, is put behind a small class of your own that extends the abstract class and passes the calls on.
+
+```
+error: 'users' cannot have the type 'UserRepository': a protocol cannot be stored
+       to keep 'UserService' one type, make 'UserRepository' an abstract class
+       to fix the type for each 'UserService', write 'class UserService<R impl UserRepository>'
+```
+
 **Dynamic dispatch via `virtual`:**
 
 When dynamic dispatch is needed (elements of different concrete types), use `virtual` methods and an `open class` hierarchy. The type word lives inside the object (`memory-layout.md` §7), not in a separate indirection layer. There is no fat-pointer protocol mechanism in Bestie.
 
-**Protocols have no fields, no size, no allocation.** Attempting to store a protocol as a standalone value without a concrete type is a compile-time error.
+**Protocols have no fields, no size, no allocation.**
 
 ---
 
@@ -1459,6 +1530,8 @@ List<own User> users
 * `users.freeDeep()` frees all users
 * `users.free()` frees only the container
 
+**Reading** an element never copies an object and never takes it away: a method that looks at one gives a `ptr<User>`, or a `str` for an `own str`. A method that takes one out moves it to the caller (`lib/utils.md` §2.4).
+
 Text follows the same rule. A collection is a `class`, so it cannot hold views: names are kept in a `List<own str>`, and `Map<own str, int>` owns its keys. Lookups take a plain `str`, so looking something up never allocates.
 
 ---
@@ -1473,7 +1546,7 @@ A collection **always owns its backing buffer**, regardless of element type. Two
 | Operation on a collection `a` | Result |
 | ----------------------------- | ------ |
 | `val b = a` | ❌ compile-time error — choose `move`, `copy`, or `deepCopy` |
-| `val b = move a` | ownership transferred; `a` becomes invalid; no allocation |
+| `val own b = move a` | ownership transferred; `a` becomes invalid; no allocation |
 | `a.copy()` | new container; behavior per element kind (below) |
 | `a.deepCopy()` | new container; owned elements recursively duplicated |
 
@@ -1487,15 +1560,15 @@ What `copy()` / `deepCopy()` do, per element kind:
 | raw pointers (`List<ptr<T>>`) | new buffer, **same addresses** (aliased) | same (raw pointers not followed) |
 
 ```bestie
-val a: List<int> = {1, 2, 3}
+val own a: List<int> = {1, 2, 3}
 
-val b = a            // ❌ compile-time error — collection owns its buffer
-val b = move a       // ✅ transfer; a is now invalid
-val c = a.copy()     // ✅ explicit independent duplicate (allocation is visible)
+val b = a                // ❌ compile-time error — collection owns its buffer
+val own c = a.copy()     // ✅ explicit independent duplicate (allocation is visible)
+val own d = move a       // ✅ transfer; a is now invalid
 
-val o: List<own User> = ...
-val q = o.deepCopy() // ✅ new container; each User deep-copied
-val r = o.copy()     // ❌ forbidden — would duplicate ownership of elements
+val own o: List<own User> = ...
+val own q = o.deepCopy() // ✅ new container; each User deep-copied
+val own r = o.copy()     // ❌ forbidden — would duplicate ownership of elements
 ```
 
 Duplication semantics are defined in full in `lib/utils.md` §7. Note that for `List<ptr<T>>`, `copy()` produces a new buffer holding the **same addresses** — the container is duplicated, the pointees are aliased, because `ptr<T>` carries no ownership (§4.2).
@@ -1505,7 +1578,7 @@ Duplication semantics are defined in full in `lib/utils.md` §7. Note that for `
 ### 11.3 Immutable & Concurrent Variants
 
 ```bestie
-val l : List<int>.immutable = ...
+val own l : List<int>.immutable = ...
 ```
 
 Rules:
@@ -1572,6 +1645,7 @@ The compiler **does** enforce:
 | `own` is discharged exactly once in safe ownership code | Ownership accounting |
 | `own` cannot be implicitly shared across threads | Type system — `move` or explicit `ptr` |
 | `slice<T>` and `str` cannot be stored in an object on the heap or outlive their source | Type system — see `types.md` §3, §6 |
+| A view returned by a function does not outlive the argument it came from | Recorded for each function, like an inferred error set (`types.md` §6, *Returning a View*) |
 | `fn[](P) -> R` cannot be stored in a field or outlive the callable it views | Type system — the same view rules (`fp.md` §6.4) |
 | `ptr<T>` arithmetic that is statically out of bounds | Compile-time reject when provable |
 

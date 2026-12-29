@@ -38,7 +38,7 @@ import bestie.api.io.printf
 fun main() {
     println("Hello, Bestie")
     print("Enter name: ")
-    val own name = input()               // the line that was typed: we own it
+    val own name = input() ?: return     // the line that was typed: we own it
     defer name.free()
     println("Hello ${name}")
     printf("age %d\n", 30)
@@ -46,6 +46,9 @@ fun main() {
 ```
 
 Synchronous and blocking. No streams, no buffering control, no async. Freestanding / bare-metal programs do not use this surface — they use MMIO or other `bestie.api` packages.
+
+* `input()` returns an `own str ?`: the line without its line end, or absent when there is no more input, as after Ctrl-D or at the end of a file that was piped in.
+* `print` and `println` each hand their text to the system in one write. They return nothing, so a failure is not reported, for example when the reader of a pipe has gone. A program whose output matters writes to `stdout` (§6.1), where each write can fail visibly.
 
 `printf` uses C format specifiers (`%s`, `%d`, `%f`, `%x`, …), type-checked when the format string is a literal.
 
@@ -71,15 +74,16 @@ I/O errors are expressed using **core error unions**, not exceptions.
 
 | Type | Kind | Why |
 | ---- | ---- | --- |
-| `Reader` | `protocol` | Many unrelated things are readable — a `File`, a `TcpSocket`, an in-memory buffer. A protocol lets one `copy` serve all of them with static dispatch and no vtable. |
+| `Reader` | `protocol` | Many unrelated things are readable — a `File`, a `TcpSocket`, a slice in memory. A protocol lets one `copy` serve all of them with static dispatch and no vtable. |
 | `Writer` | `protocol` | Same, for writing. |
-| `TextReader` | `class` | Wraps a byte stream plus encoder state. Stateful (a multi-byte scalar can straddle a read boundary) and has identity. |
-| `TextWriter` | `class` | Same, for encoding out. |
-| `BufferedReader` | `class` | Owns a heap buffer and a cursor. Mutable state, identity. |
-| `BufferedWriter` | `class` | Same, plus unflushed data — losing track of *which* writer holds it would be a correctness bug, so identity is essential. |
+| `SliceReader` | `value class` | A `Reader` over bytes in memory. It holds a view and a position. |
+| `TextReader<S>` | `class` | Wraps a byte stream plus encoder state. Stateful (a multi-byte scalar can straddle a read boundary) and has identity. |
+| `TextWriter<S>` | `class` | Same, for encoding out. |
+| `BufferedReader<S>` | `class` | Owns a heap buffer and a cursor. Mutable state, identity. |
+| `BufferedWriter<S>` | `class` | Same, plus unflushed data — losing track of *which* writer holds it would be a correctness bug, so identity is essential. |
 | `Encoding` | `enum` | A closed set of text encodings. No state. |
 
-Every wrapper **owns** the stream it wraps, so wrapper classes declare `own` fields and `close()` releases the whole chain. Ownership flows one way: a wrapper takes ownership of what it wraps, which is why `move` is required to build one.
+Every wrapper **owns** the stream it wraps, so wrapper classes declare `own` fields and `close()` releases the whole chain. Ownership flows one way: a wrapper takes ownership of what it wraps, which is why `move` is required to build one. The type of the wrapped stream is a type parameter, so every call goes straight to it: `TextReader.new(move file, …)` is a `TextReader<File>`.
 
 ---
 
@@ -93,39 +97,52 @@ protocol Reader {
     /// A return of 0 means end of stream — it is not an error.
     fun read(dst: slice<var byte>): int ! ReadError
 
-    fun close(): void
+    /// Reads until `dst` is full. The result is smaller than `dst` only at the end of the stream.
+    fun readFull(dst: slice<var byte>): int ! ReadError {
+        var filled = 0
+        while (filled < dst.length) {
+            val n = try this.read(dst[filled..])
+            if (n == 0) { break }
+            filled += n
+        }
+        return filled
+    }
 }
 
 protocol Writer {
-    /// Writes from `src`, returning the number of bytes accepted.
+    /// Writes from `src`, returning the number of bytes accepted: at least 1, unless `src` is empty.
     /// A short write is normal and is not an error.
     fun write(src: slice<byte>): int ! WriteError
 
     fun flush(): void ! WriteError
-    fun close(): void
+
+    /// Writes all of `src`.
+    fun writeAll(src: slice<byte>): void ! WriteError {
+        var done = 0
+        while (done < src.length) { done += try this.write(src[done..]) }
+    }
 }
 ```
+
+**`writeAll` is the one to use** unless a short write tells you something. `write` may accept only a part, and code that ignores its result loses the rest.
+
+**The protocols say nothing about closing.** A function that takes a `ptr<Writer>` writes; whoever owns the stream closes it (§7.2).
+
+**`ptr<S>` is a `Reader` or a `Writer` whenever `S` is**, as with collections (`lib/utils.md` §2.3). A wrapper can therefore be built on a stream that it does not own, by address: `TextReader.new(conn.address(), Encoding.Utf8)`. Closing that wrapper leaves the stream open.
 
 **Why two protocols and not four.** Splitting byte and text streams into separate protocol pairs is the obvious alternative, and it is wrong: text is not a different kind of stream, it is a byte stream plus an encoding. A separate pair would duplicate every method for one field's worth of difference. Encoding is a **wrapper** instead (§6), which also makes "no implicit encoding conversion" structural rather than a rule to remember.
 
 **Why protocols and not classes.** A `File` and a `TcpSocket` genuinely *are* readable. If streams were classes, their `read` methods would be unrelated functions that merely share a name, and no generic operation over "something readable" could be written at all:
 
 ```bestie
-fun <S impl Reader, D impl Writer> copy(src: ptr<S>, dst: ptr<D>): int ! IoError {
-    var buf : array<byte>[8192] = array<byte>[8192].fill(0)
+fun <S impl Reader, D impl Writer> copy(src: ptr<S>, dst: ptr<D>, buffer: slice<var byte>): int ! IoError {
     var total = 0
-
     while (true) {
-        val n = try src.val.read(buf[..])
-        if (n == 0) { break }
-
-        var written = 0
-        while (written < n) {
-            written += try dst.val.write(buf[written..n])
-        }
+        val n = try src.val.read(buffer)
+        if (n == 0) { return total }
+        try dst.val.writeAll(buffer[..n])
         total += n
     }
-    return total
 }
 ```
 
@@ -137,20 +154,32 @@ Protocol dispatch is static by default (`core/oop.md` §2.2), so this monomorphi
 
 ```bestie
 fun <S impl Reader, D impl Writer> copy(src: ptr<S>, dst: ptr<D>): int ! IoError
-fun <S impl Reader, D impl Writer> copy(src: ptr<S>, dst: ptr<D>, bufferSize: int): int ! IoError
+fun <S impl Reader, D impl Writer> copy(src: ptr<S>, dst: ptr<D>, buffer: slice<var byte>): int ! IoError
 ```
 
-It reads until end of stream, writes everything it reads, and returns the total byte count. It allocates a stack buffer, never a heap one, and it does not flush or close either side — those remain the caller's explicit decisions.
+It reads until end of stream, writes everything it reads, and returns the total byte count. The first form uses 8 KiB of stack; the second uses the memory you give it, for a larger buffer or a small stack. Neither allocates, and neither flushes the destination, which remains the caller's decision.
 
 Because the parameters are protocol-constrained, one function serves every pair: file to socket, socket to file, buffer to `stdout`. Each instantiation monomorphizes into a direct call.
 
 **Rules:**
 
 * `read` returning `0` is end of stream. EOF is **not** an error, so it needs no error variant and no separate `eof()` query.
-* Short reads and short writes are normal. Callers loop, as `copy` does above; nothing retries on your behalf.
+* Short reads and short writes are normal. `readFull` and `writeAll` are the loops for them.
 * `read` takes `slice<var byte>` — the caller owns the buffer and the stream writes through the view, so no allocation happens per call (`core/types.md` §6).
 * Streams are **not** implicitly thread-safe. Sharing one across threads needs ownership transfer or a `Lock`.
-* `close()` is explicit and idempotent. Nothing closes at scope exit — pair it with `defer`.
+
+---
+
+### 5.2 `SliceReader`
+
+```bestie
+value class SliceReader impl Reader {
+    data: slice<byte>
+    var position: int = 0
+}
+```
+
+It gives bytes in memory to code that wants a `Reader`: `SliceReader.new(data: text[..])`. It holds a slice, so it is a view and cannot outlive the bytes (`core/types.md` §6).
 
 ---
 
@@ -164,22 +193,22 @@ The three standard streams are values, so they compose with everything above:
 import bestie.api.io.stdout
 import bestie.api.io.stderr
 
-val stdin  : Reader
-val stdout : Writer
-val stderr : Writer
+val stdin  : ptr<StdInput>        // class StdInput impl Reader
+val stdout : ptr<StdOutput>       // class StdOutput impl Writer
+val stderr : ptr<StdOutput>
 ```
 
-They are process-lifetime handles that the program does not own: **do not `close()` them**, and their ownership is never transferred. Closing a standard stream is a compile-time error.
+They live as long as the process, and the program does not own them. A pointer never owns, so closing or moving a standard stream is a compile-time error.
 
 The console functions of §2 are built on these, and having them as values is what makes redirection possible:
 
 ```bestie
 fun report(out: ptr<Writer>, msg: str): void ! WriteError {
-    try out.val.write(msg.bytes())
+    try out.val.writeAll(msg[..])
 }
 
-report(stdout.address(), "done\n")     // to the console
-report(logFile.address(), "done\n")    // same function, to a file
+try report(stdout, "done\n")               // to the console
+try report(logFile.address(), "done\n")    // same function, to a file
 ```
 
 ### 6.2 `Encoding`
@@ -199,23 +228,21 @@ enum Encoding {
 Text is a byte stream plus an encoding, and the wrapping is always explicit:
 
 ```bestie
-class TextReader {
-    val own source: Reader
-    val encoding: Encoding
+class TextReader<S impl Reader> {
+    public init(own source: S, encoding: Encoding, capacity: int = 8 * 1024)
 
     fun readLine(): str ? ! ReadError    // absent at end of stream; a view, see below
     fun readAll(): own str ! ReadError
-    fun close(): void                    // closes the wrapped stream
+    fun close(own this): void            // closes the wrapped stream
 }
 
-class TextWriter {
-    val own sink: Writer
-    val encoding: Encoding
+class TextWriter<S impl Writer> {
+    public init(own sink: S, encoding: Encoding)
 
     fun write(text: str): void ! WriteError
     fun writeLine(text: str): void ! WriteError
     fun flush(): void ! WriteError
-    fun close(): void
+    fun close(own this): void ! WriteError
 }
 ```
 
@@ -225,6 +252,7 @@ class TextWriter {
 
 **Rules:**
 
+* A `TextReader` reads ahead into its own buffer of `capacity` bytes. A longer line makes the buffer grow. A `TextWriter` has no buffer: put a `BufferedWriter` below it for many small writes.
 * Constructing a `TextReader` **moves** the byte stream into it. The source is no longer separately usable, which is what prevents interleaved raw and decoded reads from desynchronising the decoder.
 * Invalid bytes for the declared encoding are a `ReadError`, never a silent replacement character.
 * UTF-8 is the conventional default but never the implicit one — the encoding is always written at the construction site.
@@ -236,19 +264,19 @@ class TextWriter {
 ### 7.1 Buffering is explicit
 
 ```bestie
-class BufferedReader impl Reader {
-    val own source: Reader
+class BufferedReader<S impl Reader> impl Reader {
+    public init(own source: S, capacity: int)
 
     fun read(dst: slice<var byte>): int ! ReadError
-    fun close(): void
+    fun close(own this): void
 }
 
-class BufferedWriter impl Writer {
-    val own sink: Writer
+class BufferedWriter<S impl Writer> impl Writer {
+    public init(own sink: S, capacity: int)
 
     fun write(src: slice<byte>): int ! WriteError
     fun flush(): void ! WriteError
-    fun close(): void
+    fun close(own this): void ! WriteError
 }
 ```
 
@@ -259,14 +287,15 @@ Rules:
 * Buffer capacity is a required constructor argument. There is no default size to be surprised by.
 * Buffering changes performance, never semantics.
 * Buffering never hides an error: a failure during an internal flush surfaces from the `write` or `flush` that triggered it.
-* **`BufferedWriter.close()` flushes first.** If that flush fails, `close()` still releases the underlying resource and then reports the error — a failed flush must not leak a file descriptor.
 
-### 7.2 Resource management
+### 7.2 Closing
 
-I/O resources are not garbage collected, are never closed implicitly, and follow ordinary ownership rules (`core/memory.md` §7).
+I/O resources are not garbage collected and are never closed implicitly. This section holds for every handle in `bestie.api`: files, sockets, pipes, cursors, and the wrappers around them.
+
+**`close()` consumes the object** (`core/oop.md` §9.1.1). It is declared `close(own this)`, so it is the discharge that ownership asks for:
 
 ```bestie
-fun readConfig(path: Path): own str ! IoError {
+fun readConfig(path: Path): own str ! (FsError | ReadError) {
     val own file = try fs.open(path, OpenMode.Read)
     val own reader = TextReader.new(move file, Encoding.Utf8)
     defer reader.close()
@@ -275,7 +304,30 @@ fun readConfig(path: Path): own str ! IoError {
 }
 ```
 
-Wrapping transfers ownership, so a chain has exactly one owner at each level and `close()` on the outermost wrapper releases all of it. That is also why `file` cannot be used after the `move` — the compiler rejects it as a use-after-move, which is what makes the single `defer` sufficient.
+* Forgetting to close is a compile-time error, and so is closing twice or using the object afterwards.
+* It cannot be called through a pointer, so a function that got a `ptr<File>` cannot close your file.
+* Wrapping transfers ownership, so a chain has exactly one owner and one `close()`, on the outermost wrapper. Using `file` after the `move` is a compile-time error.
+* A handle inside another object is closed by `freeDeep()` on that object, because each of these classes has a `deinit` that closes it.
+
+**Which `close()` can fail.** Letting a handle go cannot fail in a way a program can act on, so `File`, sockets, and readers return `void`. Writing out what is still in a buffer can fail, so `BufferedWriter` and `TextWriter` return `void ! WriteError`. They flush first, close the stream below in any case, and then report the error. Such an error means lost data, so handle it on the normal path:
+
+```bestie
+fun saveReport(path: Path, lines: slice<own str>): void ! (FsError | WriteError) {
+    val own file = try fs.open(path, OpenMode.Truncate)
+    val own out  = BufferedWriter.new(move file, capacity: 64 * 1024)
+    errdefer out.close() catch |e| { }       // a step below failed: that error counts
+
+    for (line in lines) {
+        try out.writeAll(line[..])
+        try out.writeAll("\n"[..])
+    }
+    try out.close()                          // the last bytes are written here
+}
+```
+
+`freeDeep()` on an object that contains a buffered writer has no way to report an error, so it throws unwritten bytes away. Flush or close such a writer first.
+
+To know that a **file** has reached the disk and not only the system's memory, call `sync()` before `close()` (`fs.md` §6).
 
 ---
 
@@ -303,10 +355,10 @@ Fiber.new([move stream]() => {
         if (n == 0) { break }
         process(buf[..n])
     }
-})
+}).detach()
 ```
 
-A blocking `read` parks the fiber and releases its host thread; it does not block the scheduler. That is the whole reason `bestie.api.io` needs no async colouring — the blocking call *is* the async call, and which one it is depends on what is running it.
+A blocking `read` parks the fiber and releases its host thread; it does not block the scheduler. Files on disk are the exception (`fs.md` §11). That is the whole reason `bestie.api.io` needs no async colouring — the blocking call *is* the async call, and which one it is depends on what is running it.
 
 This keeps:
 
@@ -321,19 +373,39 @@ This keeps:
 All I/O functions return **typed errors**:
 
 ```bestie
-errors ReadError  { Interrupted, Closed, InvalidEncoding, DeviceFailure }
-errors WriteError { Interrupted, Closed, NoSpace, DeviceFailure }
+errors ReadError {
+    TimedOut,          // the stream has a read timeout, and it expired
+    Cancelled,         // the waiting fiber was cancelled
+    Interrupted,       // interrupt() was called on the waiting thread
+    Closed,            // this side was shut down for reading
+    Reset,             // the peer broke the connection off
+    WrongMode,         // the handle was not opened for reading
+    InvalidEncoding,
+    DeviceFailure
+}
+
+errors WriteError {
+    TimedOut, Cancelled, Interrupted,
+    Closed,            // nobody reads the other end any more
+    Reset,
+    WrongMode,         // the handle was not opened for writing
+    NoSpace,
+    DeviceFailure
+}
+
 errors IoError = ReadError | WriteError
 ```
 
 Error sets compose per `core/exceptions.md` §3.1, so a function declaring `! IoError` accepts `try` on anything returning `! ReadError` or `! WriteError` with no conversion.
+
+**`Cancelled` and `Interrupted`** mean that somebody asked this wait to end: `Fiber.cancel()` for a fiber (`lib/concurrency.md` §3.6), `thread.interrupt()` for a thread without fibers. **A signal never ends a call.** The C habit of calling again after `EINTR` is done inside the library, so no loop has to do it. To react to a signal, wait for it (`os.md` §7).
 
 **There is no `Eof` variant.** End of stream is a normal outcome, reported as a `0` return from `read` (§5) and as absence from `TextReader.readLine()`. Making it an error would force every caller to pattern-match a failure on the most ordinary path in the API — the same mistake as an `End` iterator variant (`core/types.md` §8.4).
 
 Rules:
 
 * No exceptions
-* No hidden retries — a short read is returned to you, not looped over internally
+* A short read is returned to you, not looped over internally
 * Errors must be handled or propagated
 
 ---
@@ -386,6 +458,6 @@ Rules:
 * **Text is a wrapper, not a second stream family.** An encoding is always written at the construction site, which makes "no implicit encoding conversion" structural.
 * **Buffering is a wrapper too**, transparent to everything downstream because it implements the same protocols.
 * **EOF is not an error.** A `0` read and an absent line are ordinary outcomes.
-* **Ownership flows one way** — a wrapper owns what it wraps, so one `close()` releases the chain and the compiler rejects any use of the moved-from handle.
+* **Ownership flows one way** — a wrapper owns what it wraps, so one `close()` releases the chain, and the compiler rejects forgetting it, doing it twice, and any use of the moved-from handle.
 
 Interpolation stays core syntax; structured codecs stay in `bestie.lib.format`, which wins the `format` name over any api package.

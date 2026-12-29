@@ -15,7 +15,7 @@ It is **not** a framework, **not** a runtime, and **not** a replacement for the 
 * Process creation, waiting, and termination, with pipes as ordinary streams
 * Termination of the calling process
 * Environment variables and working directory
-* Signal handling
+* Signals, waited for like any other input
 * OS clocks — wall time and monotonic time
 * Resource limits and thread scheduling
 * Runtime platform introspection
@@ -59,17 +59,20 @@ No re-exports.
 | Type | Kind | Why |
 | ---- | ---- | --- |
 | `Process` | `class` | Owns a child process handle and its pipe streams. Identity is essential — waiting on "a" process rather than *this* one would be a correctness bug. |
+| `ChildInput` · `ChildOutput` | `class` | The parent's end of one pipe to a child. |
+| `ProcessOutput` | `class` | Everything that a finished child wrote. |
+| `SignalQueue` | `class` | Owns the registration of some signals, which must end. |
 | `SpawnOptions` | `class` | Owns an optional environment map and handle list, and is mutated while being configured. |
 | `HandleToken` | `value class` | The numeric value of a handle passed to a child. A description, not an owner — adopting it is what creates an owner (`bestie.api.ipc` §10). |
 | `Stdio` | `enum` | A closed set of three dispositions for a child stream. |
 | `ExitStatus` | `enum` | A process ends by exiting with a code **or** by being killed by a signal. Two variants, never both. |
-| `Signal` | `enum` | A closed set. |
+| `Signal` | `enum` | The signals with a name, and `Other` for the rest. |
 | `Priority` | `enum` | A closed set of scheduling intents. |
 | `ResourceKind` | `enum` | A closed set of limit categories. |
 | `ResourceLimit` | `value class` | A soft/hard pair. No identity, copied inline. |
 | `PlatformInfo` | `data class` | A snapshot of runtime facts, read once and never mutated. Structural equality is meaningful. |
 
-`Process` is the only owned resource here. Everything else is either a value description or a stateless function.
+`Process` with its streams and `SignalQueue` are the only owned resources here. Everything else is a plain description or a stateless function.
 
 ---
 
@@ -85,12 +88,12 @@ enum Stdio {
 }
 
 class SpawnOptions {
-    var stdin:  Stdio
-    var stdout: Stdio
-    var stderr: Stdio
-    val own workingDir: str ?       // absent means inherit
-    val own env: Map<own str, own str> ?    // absent means inherit the parent's environment
-    val own pass: List<HandleToken> ?   // extra handles this child inherits; absent means none
+    var stdin:  Stdio = Stdio.Inherit
+    var stdout: Stdio = Stdio.Inherit
+    var stderr: Stdio = Stdio.Inherit
+    val own workingDir: str ? = absent              // absent means inherit
+    val own env: Map<own str, own str> ? = absent   // absent means inherit the parent's environment
+    val own pass: List<HandleToken> ? = absent      // extra handles this child inherits
 }
 
 value class HandleToken {
@@ -109,30 +112,52 @@ An absent `env` **inherits**; a present one **replaces** entirely. There is no m
 
 ```bestie
 class Process {
+    var own stdin:  ChildInput ?     // present only when Stdio.Pipe was requested
+    var own stdout: ChildOutput ?
+    var own stderr: ChildOutput ?
+
     fun pid(): int
-
-    val own stdin:  Writer ?   // present only when Stdio.Pipe was requested
-    val own stdout: Reader ?
-    val own stderr: Reader ?
-
-    fun wait(): ExitStatus ! OsError
-    fun tryWait(): ExitStatus ? ! OsError    // absent when still running
     fun kill(sig: Signal): void ! OsError
-    fun free(): void
+    fun tryWait(): ExitStatus ? ! OsError       // absent when still running
+
+    fun wait(own this): ExitStatus ! OsError    // waits for the end of the child
+    fun detach(own this): void                  // lets the child run on its own
+
+    private deinit() { }
 }
+
+class ChildInput  impl Writer { ... }           // each with close(own this): void
+class ChildOutput impl Reader { ... }
 
 fun spawn(path: str, args: slice<str>, opts: ptr<SpawnOptions>): own Process ! OsError
 ```
 
-**Pipes are `bestie.api.io` streams.** A child's output is a `Reader`, so everything that already reads a stream reads a subprocess — `BufferedReader`, `TextReader`, `copy` — with no process-specific code.
+**A child is waited for or detached, exactly once**, as a thread is joined or detached (`core/concurrency.md` §2). A `Process` has no `free()`, so a child that nobody thinks of any more is a compile-time error, not a zombie. `wait` parks a fiber.
 
-`tryWait()` returns `ExitStatus ? ! OsError`: exited with this status, still running, or the query failed. Three outcomes, three-outcome type (`core/types.md` §8.4).
+* `tryWait()` returns `ExitStatus ? ! OsError`: exited with this status, still running, or the query failed. Three outcomes, three-outcome type (`core/types.md` §8.4). It does not end the `Process`; a `wait()` after it returns at once.
+* `kill` sends the signal and returns. Call `wait` afterwards to see the child end.
+* `wait` and `detach` close the streams that are still in the `Process`. For `wait`, a child that reads its input sees the end of it. Read the output first, because a child whose output is closed cannot write any more.
+
+**Pipes are `bestie.api.io` streams.** A child's output is a `Reader`, so everything that already reads a stream reads a subprocess — `BufferedReader`, `TextReader`, `copy` — with no process-specific code. To use a stream on its own, move it out: `move proc.stdout`.
+
+**Reading two streams one after the other can hang.** A pipe holds only some kilobytes. If you read `stdout` to its end while the child fills `stderr`, both of you wait for ever. Read them in two fibers or threads, or let `capture` do it:
+
+```bestie
+class ProcessOutput {
+    val status: ExitStatus
+    val own stdout: List<byte>
+    val own stderr: List<byte>
+}
+
+fun capture(path: str, args: slice<str>, limit: int): own ProcessOutput ! OsError
+```
+
+`capture` starts the child without input, reads both streams at the same time, and waits. More than `limit` bytes of output ends the child and is `OsError.OutputTooLarge`.
 
 Rules:
 
-* No shell expansion. `path` is an executable, not a command line, and `args` are passed to the child as written — there is no string a shell could reinterpret.
+* No shell expansion. `path` is an executable, not a command line, and `args` are passed to the child as written — there is no string a shell could reinterpret. Windows has only one string for all arguments; it is quoted so that the usual C runtime splits it into the same arguments again.
 * No implicit `PATH` resolution. Pass an absolute path, or resolve it yourself.
-* A `Process` is never implicitly detached or reaped. It is an `own` value: `wait()` then `free()`, or `free()` alone to detach.
 
 ### 5.3 `ExitStatus`
 
@@ -140,6 +165,8 @@ Rules:
 enum ExitStatus {
     Exited(int32),      // the process returned this code
     Signaled(Signal)    // the process was terminated by this signal
+
+    fun success(): bool = this is ExitStatus.Exited(0)
 }
 ```
 
@@ -155,29 +182,25 @@ fun gitRevision(): own str ! (OsError | ReadError) {
     val own opts = SpawnOptions.new(
         stdin:  Stdio.Null,
         stdout: Stdio.Pipe,
-        stderr: Stdio.Null,
-        workingDir: absent,
-        env: absent,
-        pass: absent
+        stderr: Stdio.Null
     )
     defer opts.freeDeep()
 
     val args : array<str>[] = {"rev-parse", "HEAD"}
 
     val own proc = try spawn("/usr/bin/git", args[..], opts.address())
-    defer proc.free()
+    errdefer proc.detach()              // if reading fails, let it end by itself
 
     val own out = move proc.stdout ?: return OsError.NoPipe
     val own text = TextReader.new(move out, Encoding.Utf8)
     defer text.close()
 
     val own rev = try text.readAll()
+    errdefer rev.free()
 
-    val status = proc.wait() catch |e| { rev.free(); return e }
-    if (status is ExitStatus.Exited(0)) { return move rev }
-
-    rev.free()                          // the compiler insists: rev is still ours here
-    return OsError.ChildFailed
+    val status = try proc.wait()
+    if (not status.success()) { return OsError.ChildFailed }
+    return move rev
 }
 ```
 
@@ -228,57 +251,95 @@ The process environment is **process-global mutable state**, which Bestie otherw
 
 ```bestie
 enum Signal {
-    Term, Int, Hup, Quit, Usr1, Usr2, Pipe, Alarm, Child, Kill, Stop
+    Term, Int, Hup, Quit, Usr1, Usr2, Pipe, Alarm, Child, Kill, Stop,
+    Segv, Bus, Ill, Fpe, Abrt,       // how a program crashes
+    Other(int32)                     // any other, with the number the system uses
 }
 ```
 
-`Kill` and `Stop` may be **sent** but never handled — the OS does not deliver them to a handler. Registering one is `OsError.Unsupported`.
+* `Kill` and `Stop` may be **sent** but never received — the OS does not deliver them to the program. Asking for one is `OsError.Unsupported`.
+* The five crash signals occur in the `ExitStatus` of a child. In the program itself they mean that it is broken, so asking for one is `OsError.Unsupported` as well.
+* On Windows, `Int` is Ctrl-C and `Term` is the request to close the console or to shut down. The other signals are `OsError.Unsupported` there.
 
-The hosted runtime sets `Pipe` to **ignored** before `main`. A write to a pipe or socket whose reader is gone therefore fails with `WriteError.Closed` from that write, instead of terminating the process. A program that wants the signal as well registers a handler with `onSignal`.
+The hosted runtime sets `Pipe` to **ignored** before `main`. A write to a pipe or socket whose reader is gone therefore fails with `WriteError.Closed` from that write, instead of terminating the process.
 
-### 7.2 Handling
+**A signal never ends a call.** Reading, waiting, and all other calls of `bestie.api` go on when a signal arrives (`io.md` §9).
+
+### 7.2 Waiting for a Signal
+
+```bestie
+class SignalQueue {
+    fun wait(): Signal ! OsError         // parks the fiber, or blocks the thread
+    fun close(own this): void            // the signals do what they did before
+}
+
+fun signals(val which: Signal...): own SignalQueue ! OsError
+```
+
+**This is the way to receive signals.** While the queue exists, the named signals do not stop the program. They are kept, and `wait()` gives them to ordinary code, which may allocate, lock, and do I/O like any other code. A server that stops cleanly is then short:
+
+```bestie
+fun run(address: SocketAddress): void ! (OsError | NetError) {
+    val own stop = try signals(Signal.Term, Signal.Int)
+    defer stop.close()
+
+    val own listener = try listen(address)
+    defer listener.close()
+
+    val own server = Fiber.new([l = listener.address()]() => {
+        serve(l) catch |e| { logEnd(e) }        // NetError.Cancelled when we stop it
+    })
+    defer server.join()
+    defer server.cancel()                       // runs first: ends the wait in accept()
+
+    try stop.wait()                             // until Ctrl-C or a request to stop
+}
+```
+
+* A signal that arrives several times before it is waited for is delivered once, as the systems do it.
+* A second queue for the same signal is `OsError.InvalidArgument`: only one part of a program can decide what a signal means.
+* The clients of this server run in fibers that were detached, and they end when `main` returns. A server that wants to complete them counts them and waits for the count to reach zero, for a limited time.
+* For a signal that is handled again and again, such as `Hup` for "read the configuration again", call `wait()` in a loop in a fiber of its own.
+
+### 7.3 Handlers
 
 ```bestie
 fun onSignal(sig: Signal, handler: fn(Signal) -> void): void ! OsError
 fun resetSignal(sig: Signal): void ! OsError
 ```
 
-**A signal handler runs in a severely restricted context.** It may interrupt the program at any instruction, including partway through an allocation or while a lock is held. Inside a handler:
+A handler runs at once, in the middle of whatever the program is doing. It is for the few cases where a queue is too late, such as a program without any place that waits. **It runs in a severely restricted context**, because it may interrupt the program at any instruction, including partway through an allocation or while a lock is held:
 
 * The handler is a `fn(Signal) -> void` — a plain function pointer (`core/fp.md` §6.3). A capturing lambda does not convert to it, because there is nowhere its captures could safely live during an asynchronous delivery; a handler reaches state through module-level bindings, as below
 * Do not allocate, do not free, do not take a `Lock`, and do not perform I/O
 * Do not `panic` — a panic inside a handler terminates the process from an undefined program point
 
-The safe pattern is to record and return, then act in ordinary code:
+So a handler records, and ordinary code acts:
 
 ```bestie
 import bestie.lib.concurrency.Atomic
 import bestie.lib.concurrency.Ordering
 
-val shutdown = Atomic<bool>.new(false)
+val stopAsked = Atomic<bool>.new(false)
 
-fun installShutdown(): void ! OsError {
-    try onSignal(Signal.Term, s => shutdown.store(true, Ordering.Release))
-    try onSignal(Signal.Int,  s => shutdown.store(true, Ordering.Release))
-}
-
-fun serveLoop(): void ! OsError {
-    while (not shutdown.load(Ordering.Acquire)) {
-        serveOne()
+fun simulate(): void ! OsError {
+    try onSignal(Signal.Int, s => stopAsked.store(true, Ordering.Release))
+    while (not stopAsked.load(Ordering.Acquire)) {
+        computeStep()                    // never waits, so it looks at the flag
     }
-    drainAndClose()
 }
 ```
 
-An atomic store is one of the few operations that is safe from a handler, which is why it is the idiom rather than merely a convention.
+A signal has a queue or a handler, not both.
 
 ---
 
 ## 8. Clocks
 
 ```bestie
-fun now(): Instant ! OsError
+fun now(): Instant
 fun monotonic(): Duration
+fun timeZoneName(): own str ! OsError      // such as "Europe/Berlin"
 ```
 
 * `now()` returns an `Instant` from `bestie.lib.datetime` — this package defines no time type of its own. It is wall-clock time and may jump backwards when the system clock is adjusted.
@@ -292,9 +353,15 @@ doWork()
 val elapsed = monotonic() - start
 ```
 
-`monotonic()` is infallible — a platform without a monotonic clock cannot host Bestie.
+Both are infallible — a platform without these clocks cannot host Bestie.
 
-Time zones are not here. `Instant` is an absolute point; converting it to a local calendar time is `bestie.lib.datetime`.
+`timeZoneName()` is the zone that the user of this machine has set. Nothing uses it by itself. A program that wants to show local time asks for it and passes it on:
+
+```bestie
+val own name = try timeZoneName()
+defer name.free()
+val own zone = try TimeZone.of(name)        // lib/datetime.md §4.1
+```
 
 ---
 
@@ -350,13 +417,16 @@ None of this changes core `thread` semantics — ownership, the spawn-boundary r
 data class PlatformInfo {
     own osVersion: str        // e.g. "6.8.0-generic", "14.4"
     own hostname:  str
-    cpuCount:    int
-    pageSize:    int
     totalMemory: uint64
 }
 
 fun platform(): own PlatformInfo ! OsError
+
+fun cpuCount(): int        // CPUs this process may use, at least 1
+fun pageSize(): int        // the unit in which memory is mapped
 ```
+
+`cpuCount` respects the affinity of the process and the CPU limit of a container, so it is the right number for the size of a `WorkerPool`.
 
 **This is only for facts unknown until run time.** OS family, architecture, word size, and endianness are **compile-time constants** — `target.os`, `target.arch`, `target.bits`, `target.endian` (`core/constants.md` §1) — and branching on them belongs in `when`, where the losing branch is erased from the binary:
 
@@ -411,18 +481,20 @@ errors OsError {
     NotFound,           // executable, variable, or path does not exist
     PermissionDenied,
     Unsupported,        // the platform does not offer this operation
-    Interrupted,
+    Interrupted,        // interrupt() was called on the waiting thread
+    Cancelled,          // the waiting fiber was cancelled
     ResourceExhausted,  // out of processes, descriptors, or memory
     InvalidArgument,
     NoPipe,             // a pipe stream was requested that was not configured
     ChildFailed,        // a spawned process exited non-zero or was signaled
+    OutputTooLarge,     // capture: more than the limit
     Timeout
 }
 ```
 
 Rules:
 
-* No exceptions, no implicit retries. An `Interrupted` call is returned to you; whether to retry is your policy.
+* No exceptions, no implicit retries.
 * An operation a platform does not support returns `Unsupported`. It never succeeds silently and never approximates.
 * Errors from lower layers keep their own sets: pipe reads fail with `ReadError`, entropy with `EntropyError`. They compose per `core/exceptions.md` §3.1.
 
@@ -436,7 +508,7 @@ Rules:
 | Pipes, local sockets, shared memory, semaphores | `bestie.api.ipc` |
 | Paths | `bestie.api.fs` |
 | `Instant` and `Duration` | `bestie.lib.datetime` |
-| Atomics used in signal handlers | `bestie.lib.concurrency` |
+| Fibers that wait for signals and children, atomics for handlers | `bestie.lib.concurrency` |
 | Compile-time platform facts | core `target.*` (`core/constants.md`) |
 | Seeded PRNGs | `bestie.lib.random` |
 
@@ -455,6 +527,7 @@ Rules:
 * **Every call is fallible and says so.** Nothing silently no-ops when a platform cannot comply.
 * **Process pipes are streams.** A subprocess's output is a `Reader`, so every stream tool reads it with no process-specific code.
 * **`ExitStatus` keeps exit and signal distinct**, instead of the `128 + signal` convention that makes a genuine code of `137` ambiguous.
-* **Signal handlers record; ordinary code acts.** Non-capturing only, no allocation, no locks — the atomic-flag pattern is the idiom because it is one of the few safe operations.
+* **Signals are waited for** in ordinary code, so stopping a server cleanly needs no global flag. A handler exists for programs that never wait.
+* **A child is waited for or detached.** Forgetting it does not compile.
 * **Runtime introspection is only for what varies at run time.** OS, architecture, and endianness are compile-time `target.*` constants resolved by `when`, not runtime queries.
 * **Time comes from `bestie.lib.datetime`**, and intervals are always measured with `monotonic()`.

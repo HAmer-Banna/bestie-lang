@@ -57,7 +57,7 @@ If a problem can be solved with `thread` plus channels or locks, **do not invent
 
 * Low-overhead, high-concurrency
 * Cooperatively scheduled — yields control explicitly
-* Runs on an OS `thread` managed by this package’s scheduler
+* Runs on the OS `thread` that created it, and stays there (§3.5)
 * Does **not** run in parallel with other `Fiber` instances on the same scheduler
 * Deterministic lifecycle within one scheduler
 
@@ -68,40 +68,46 @@ A program that never calls `Fiber.new` does not include the scheduler.
 ```bestie
 import bestie.lib.concurrency.Fiber
 
-val f = Fiber.new(() => compute())
+val own f = Fiber.new(() => compute())
+f.join()                                        // wait for it
+Fiber.new([move req]() => serve(req)).detach()  // or let it run on its own
 ```
 
-**Available methods:**
+**Available methods** — the same words as on a `thread`:
 
-| Method                | Description                                    |
-| --------------------- | ---------------------------------------------- |
-| `await()`             | Waits until the fiber completes                |
-| `isCompleted(): bool` | Checks if execution finished                   |
-| `cancel()`            | Cancels execution (explicit handling required) |
-| `id(): int`           | Returns internal fiber identifier              |
+| Method              | Description                                                       |
+| ------------------- | ----------------------------------------------------------------- |
+| `join(own this)`    | Waits until the fiber finishes, and ends the handle               |
+| `detach(own this)`  | Lets the fiber run on its own, and ends the handle                |
+| `isAlive(): bool`   | Checks if the fiber is still running                              |
+| `id(): int`         | Returns the fiber's identifier                                    |
+| `cancel()`          | Asks the fiber to stop, and ends the wait it is in (§3.6)         |
 
-Two functions of this package act on the **current** fiber. They need no `Fiber` value, so they are plain functions (`core/oop.md` §13.2):
+**A fiber is joined or detached, exactly once**, as a thread is (`core/concurrency.md` §2). `Fiber.new` gives an `own Fiber` that has no `free()`, so a forgotten fiber is a leak error at compile time. Join a fiber that uses anything of yours by address; detach one that owns everything it uses, as a server does with each request.
+
+Three functions of this package act on the **current** fiber. They need no `Fiber` value, so they are plain functions (`core/oop.md` §13.2):
 
 ```bestie
-fun sleep(d: Duration): void      // parks the current fiber for at least d; other fibers run meanwhile
-fun yieldNow(): void              // lets the other fibers run, then continues
+fun sleep(d: Duration): void ! CancelError    // waits for at least d; other fibers run meanwhile
+fun yieldNow(): void                          // lets the other fibers run, then continues
+fun cancelled(): bool                         // has someone called cancel() on this fiber?
 ```
 
-Outside a fiber, `sleep` blocks the thread and `yieldNow` gives up the rest of its time slice.
+**Yield points** — a `Fiber` lets others run when it **waits**, and nowhere else:
 
-**Yield points** — a `Fiber` yields at:
-
-* `await()` calls on other fibers
-* Explicit `yieldNow()` and `sleep(d)`
+* `join()` on another fiber, and `await()` on a `Task` (§8)
+* `send` and `receive` on a `Channel` that is not ready (§4)
+* `acquire()` on a `Lock` that is taken (§6)
+* `sleep(d)` and `yieldNow()`
 * Blocking I/O calls, when the call site cooperates (see below)
 
 **The I/O parking contract.** A fiber can only be parked on a blocking call if the code performing that call tells the scheduler. This package therefore publishes a hook:
 
 ```bestie
-fun parkUntilReady(handle: int, interest: Readiness): void
+fun parkUntilReady(handle: int, interest: Readiness): void ! CancelError
 ```
 
-`bestie.api.io`, `bestie.api.fs`, `bestie.api.network`, and `bestie.api.ipc` call it in place of blocking the OS thread when a scheduler is present, and block normally when one is not. That is the whole dependency: lib publishes the hook, api honors it, and neither imports the other's types.
+`bestie.api.io`, `bestie.api.network`, `bestie.api.ipc`, and `bestie.api.os` call it in place of blocking the OS thread when the thread has fibers, and block normally when it has none. When it fails, they return the `Cancelled` variant of their own error set. That is the whole dependency: lib publishes the hook, api honors it, and neither imports the other's types.
 
 A blocking call that does **not** honor the contract — FFI, a third-party binding, a syscall made directly — blocks the entire host thread and every fiber on it. This is not detectable at compile time. Use a dedicated `thread` for such work.
 
@@ -143,6 +149,44 @@ Use `Fiber` when you need high-concurrency **I/O or coordination** without the c
 
 Fibers share the `threadlocal` copy of the OS thread they run on. See `core/concurrency.md` §7.
 
+### 3.5 The Scheduler — Where and When Fibers Run
+
+**Each OS thread runs its own fibers.** There is no pool behind them and no thread that you did not start:
+
+* A fiber belongs to the thread that called `Fiber.new`, and it stays there until it ends. Two fibers of one thread never run at the same time, so data that only they use needs no atomics.
+* The first `Fiber.new` on a thread creates its scheduler. A thread without fibers has none.
+* `Fiber.new` does not run the body. It puts the fiber at the end of the queue, and the current code goes on.
+* **The thread's own code counts as one more fiber.** When it waits, at any yield point, the others get their turn, in the order in which they became ready. When every fiber waits, the thread sleeps until something is ready.
+* Code that computes for a long time without waiting holds up every other fiber of its thread. Call `yieldNow()` in the loop, or give the work to a `thread` or a `WorkerPool`.
+
+```bestie
+fun main() {
+    val own f = Fiber.new(() => println("two"))
+    println("one")
+    f.join()                       // main waits here, so f runs
+    println("three")
+}
+```
+
+**When the body of a thread ends** and it still has detached fibers, the thread runs them to their end first, and `t.join()` waits for that. Nothing is cut off in the middle. `main` is the exception, as it is for detached threads: when it returns, the process ends (`core/lang.md` §11.2). Join what must finish, or use a `taskGroup` (§8).
+
+**Between threads.** A `Fiber` handle cannot be sent to another thread; that is a compile-time error. Threads talk through a `Channel`, a `Lock`, or a `CancellationToken`, and any of them may wake a fiber on another thread.
+
+### 3.6 Cancelling
+
+`f.cancel()` asks a fiber to stop. Nothing is stopped by force: the fiber sees the request at its next wait, and leaves in the ordinary way, so its `defer`s run.
+
+```bestie
+errors CancelError { Cancelled }
+```
+
+* **A wait in a cancelled fiber fails at once.** `receive`, `send`, `sleep`, and every I/O call that parks (§3) end with the `Cancelled` variant of their error set: `ChannelError.Cancelled`, `CancelError.Cancelled`, `ReadError.Cancelled`. This holds for the wait the fiber is in and for each later one, so a fiber cannot get stuck after it was cancelled.
+* `try` therefore does the right thing without any extra code: the error leaves the function, and `defer` and `errdefer` clean up on the way.
+* **`join` and `acquire` are not ended.** Leaving a `join` early would leave a fiber that still uses your data, and a lock is held for a short time only. Cancel the fiber that you wait for, or use a `taskGroup`, which passes the request on.
+* Code that computes and never waits asks `cancelled()` from time to time.
+* Cancelling twice, or cancelling a fiber that has ended, does nothing.
+* A `thread` that is not running a fiber has nothing to cancel: there, `cancelled()` is `false` and these waits never fail this way.
+
 ---
 
 ## 4. Channels (`Channel<T>`)
@@ -150,15 +194,17 @@ Fibers share the `threadlocal` copy of the OS thread they run on. See `core/conc
 `Channel<T>` is bounded, explicit message passing between `thread`s and/or `Fiber`s.
 
 ```bestie
-val ch = Channel<int>.new(16)          // capacity 16
-val sync = Channel<own str>.new(0)         // rendezvous: send waits for receive
+val own ch = Channel<int>.new(16)          // capacity 16
+val own sync = Channel<own str>.new(0)         // rendezvous: send waits for receive
 ```
 
 | Method | Description |
 | ------ | ----------- |
 | `Channel<T>.new(capacity: int)` | Create; `capacity == 0` is rendezvous |
-| `send(value: T): void ! ChannelError` | Blocks if full; error if closed |
-| `receive(): T ! ChannelError` | Blocks if empty; error if closed and drained |
+| `send(value: T): void ! ChannelError` | Waits while full; error if closed |
+| `receive(): T ! ChannelError` | Waits while empty; error if closed and drained |
+| `trySend(value: T, timeout: Duration = Duration.ZERO): SendResult<T>` | Waits at most `timeout`, and gives the value back when it was not sent |
+| `tryReceive(timeout: Duration = Duration.ZERO): T ? ! ChannelError` | Waits at most `timeout`; absent when nothing came |
 | `close(): void` | Further sends fail; remaining values may still be received |
 
 Rules:
@@ -172,11 +218,36 @@ Rules:
 * Closing is idempotent; double-close of an already-closed channel is a no-op
 * Closing wakes everyone who is waiting: a waiting `send` fails with `Closed`, and so does a waiting `receive` once the channel is empty
 
+* A `send` or a `receive` that waits parks the current fiber, or blocks the thread when it has no fibers (§3.5)
+
 ```bestie
 errors ChannelError {
-    Closed
+    Closed,
+    Cancelled          // the waiting fiber was cancelled (§3.6)
+}
+
+enum SendResult<T> {
+    Sent,
+    Full(T),           // no room within the timeout, or the fiber was cancelled while it waited
+    Closed(T)
 }
 ```
+
+**What happens to an `own` value that could not be sent.** `send` takes the value, whatever the outcome: when it fails, the value is freed, as `freeDeep()` does, and nothing leaks. A sender that wants to keep the value uses `trySend`, which hands it back:
+
+```bestie
+switch (jobs.trySend(move job, timeout: Duration.new(50 as Millis))) {
+    case SendResult.Sent             => {}
+    case SendResult.Full(val own j)  => overflow.add(move j)       // still ours
+    case SendResult.Closed(val own j) => j.freeDeep()
+}
+```
+
+**Values that nobody received** belong to the channel. `ch.freeDeep()` frees them with it; `ch.free()` is for a `T` that owns nothing.
+
+**Waiting for several channels at once** is `merge` (§10.4): one loop reads the values in the order in which they arrive. There is no `select`.
+
+`tryReceive` does not exist when `T` is an error union, because `T ! E ?` is not a type (`core/types.md` §8.4).
 
 ---
 
@@ -217,7 +288,7 @@ counter.store(n, Ordering.Release)
 | `store(v: T, o: Ordering): void` | `o` is `Relaxed`, `Release`, or `SeqCst` |
 | `add(v: T, o: Ordering): T` · `sub` | Read-modify-write; returns the previous value |
 | `exchange(v: T, o: Ordering): T` | Unconditional swap; returns the previous value |
-| `compareExchange(expected: T, desired: T, success: Ordering, failure: Ordering): T ?` | Present with the previous value on success, absent on failure |
+| `compareExchange(expected: T, desired: T, success: Ordering, failure: Ordering): T ?` | Stores `desired` if the value is `expected`. **Absent when it stored**; otherwise the value that was there instead |
 
 ```bestie
 enum Ordering {
@@ -225,7 +296,20 @@ enum Ordering {
 }
 ```
 
+**The retry loop.** When another thread was first, the loop needs the value that thread wrote. `compareExchange` gives it, so there is no second load:
+
+```bestie
+var seen = high.load(Ordering.Relaxed)             // keep the highest value ever reported
+while (sample > seen) {
+    seen = high.compareExchange(seen, sample, Ordering.Relaxed, Ordering.Relaxed) ?: break
+}
+```
+
+It never fails without a reason: a present result always differs from `expected`.
+
 Passing an ordering the operation cannot accept — `Acquire` on a store, `Release` on a load — is a compile-time error, not a silent upgrade.
+
+**A barrier without an atomic operation** is `fence(o: Ordering): void`. It orders ordinary memory accesses between CPUs, for lock-free code that uses one barrier for several `Relaxed` operations. Prefer the ordering on the operation itself, which is easier to check. A device needs `deviceFence` instead (`api/memory.md` §6.1).
 
 **There is no `increment()` convenience.** It would have to pick an ordering on the caller's behalf, and that is exactly the hidden cost Bestie refuses. Write `counter.add(1, Ordering.Relaxed)` and mean it.
 
@@ -253,7 +337,7 @@ class Queue {
 Locks exist **only when mutation must be shared** and ownership transfer is impractical. They are a last resort.
 
 ```bestie
-val lock = Lock.new()
+val own lock = Lock.new()
 lock.acquire()
 updateSharedState()
 lock.release()
@@ -268,6 +352,8 @@ Properties:
 * Does **not** promise deadlock freedom
 
 Prefer `defer lock.release()` after `acquire()`.
+
+**Fibers and locks.** When the lock is taken, `acquire()` parks the current fiber, and the other fibers of the thread go on running. The holder may be one of them, so blocking the whole thread would be a deadlock. Only a thread without fibers is blocked. A fiber may wait while it holds a lock, but everyone who wants the lock waits with it, so keep the time short. The fiber or thread that acquired a lock is the one that releases it, and acquiring it a second time without releasing it is a deadlock.
 
 ---
 
@@ -285,7 +371,7 @@ class CancellationToken {
 Rules:
 
 * Explicit propagation — pass the token as a parameter, by address
-* Cooperative only — the body must poll `cancelled()`
+* Cooperative only — the body must poll `cancelled()`. A token does not end a wait; `Fiber.cancel()` does (§3.6)
 * No forced termination
 * No async exceptions
 
@@ -336,7 +422,7 @@ value class Task<R, E> {
 | `taskGroup<E>(body)` | Runs `body` with a new group, waits for every task, then returns the body's result or the first error |
 | `g.val.spawn(f)` | Starts `f` on a new fiber, on the caller's scheduler |
 | `t.await()` | Parks the caller until that task ends, then gives its result |
-| `g.val.cancel()` | Asks every task in the group to stop |
+| `g.val.cancel()` | Asks every task in the group to stop, as `Fiber.cancel()` does for each |
 | `g.val.cancelled()` | For a long-running task to check |
 
 **Errors.**
@@ -345,7 +431,7 @@ value class Task<R, E> {
 * After a failure, every `await()` in the group returns that first error, so the body's `try` leaves at once.
 * A failure always reaches the caller of `taskGroup`, even when nobody awaited the task. A task whose failure is acceptable handles it inside its own body.
 
-**Cancellation is cooperative**, as in §7, and follows `Fiber.cancel()`. `taskGroup` cannot return before a task that ignores the request has finished. Cancelling the fiber that is inside `taskGroup` cancels the group, so nested groups stop from the outside in.
+**Cancellation follows `Fiber.cancel()`** (§3.6). A task that waits, for a channel, a socket, or a timer, stops waiting at once with `Cancelled`, so one stuck task cannot hold the group. Only a task that computes without looking at `cancelled()` delays the return, because `taskGroup` does not return while it runs. An error that a task returns after the group was cancelled is dropped: the first one is the reason. Cancelling the fiber that is inside `taskGroup` cancels the group, so nested groups stop from the outside in.
 
 **Sharing with tasks.**
 
@@ -389,7 +475,7 @@ val total = sum(pool.address(), prices[..])
 
 ```bestie
 class WorkerPool {
-    fun new(workers: int): own WorkerPool
+    public init(workers: int)
 
     fun <A, B, F impl fn() -> A, G impl fn() -> B> join(f: F, g: G): (A, B)
 
@@ -441,7 +527,7 @@ The loop over a chunk is ordinary code in `body`, so it is optimized like any ot
 * Because exclusive slices cannot be shared (`core/types.md` §6), two tasks that write the same elements through slices are a **compile-time error**, not a race.
 * Everything written before the call is visible to both tasks, and everything they wrote is visible after it returns.
 * Tasks may call `join` again. A waiting thread runs other tasks, so nested calls cannot use up the pool.
-* For the same reason, do not hold a `Lock` across a `join`: the waiting thread may pick up a task that wants the same lock. `threadlocal` values may also change across the call.
+* For the same reason, do not hold a `Lock` across a `join`: the waiting thread may pick up a task that wants the same lock. `threadlocal` values may also change across the call, and `join` here means the two tasks, not a thread.
 * Tasks are for **computing**. One that blocks on I/O holds a core idle, and `join` never parks a fiber: it keeps the host thread, and every fiber on it, busy until both tasks end.
 * A panic in a task terminates the program, as in any thread.
 
@@ -502,7 +588,7 @@ A stream is **pulled**. Nothing happens until the loop asks for a value, so a sl
 
 | Source | Produces |
 | ------ | -------- |
-| `ch.asStream()` | The values of a `Channel<T>` until it is closed and empty — `Stream<T, never>` |
+| `ch.asStream()` | The values of a `Channel<T>` until it is closed and empty, or the reading fiber is cancelled — `Stream<T, never>` |
 | `xs.asStream()` | The elements of any `Iterable<T>` — `Stream<T, never>` |
 | `stream(f)` | The results of calling `f: fn() -> T ? ! E`, until it returns `absent` or fails |
 | A type with `impl Stream<T, E>` | Whatever its iterator reads |
@@ -510,14 +596,13 @@ A stream is **pulled**. Nothing happens until the loop asks for a value, so a sl
 `stream(f)` adapts anything that already has such a function:
 
 ```bestie
-val own cur = try conn.val.execute(sql, args[..])
+val own cur = try conn.val.execute(sql)
 defer cur.close()
 
-val rows = stream([c = cur.address()]() => c.val.next())      // Stream<own Row, DbError>
+val rows = stream([c = cur.address()]() => c.val.next())      // a stream of rows, failing with DbError
 
 try for (row in rows.take(50)) {
-    defer row.freeDeep()
-    print(row.address())
+    print(row)
 }
 ```
 
@@ -558,7 +643,7 @@ try for (q in quotes.asStream()) {
 ```
 
 * All three return an `own StreamBuffer<T, E>`: a bounded channel together with the fibers that fill it. `asStream()` reads it.
-* **Closing is required and checked.** `close()` discharges the object, so forgetting it is the ordinary leak error, and no fiber outlives its reader. Values left in the buffer are freed.
+* **Closing is required and checked.** `close(own this)` cancels the fibers, joins them, and discharges the object, so forgetting it is the ordinary leak error, and no fiber outlives its reader. Values left in the buffer are freed.
 * When the buffer is full, its fibers wait. There is no unbounded form.
 * If a source fails, the values that arrived before the failure are read first, and then the error. In a `merge`, a failure also stops the other source.
 * The fibers keep their source, so the source cannot be a view.
@@ -587,15 +672,16 @@ defer sub.close()                          // ends the subscription
 for (q in sub.asStream()) { show(q) }      // Stream<Quote, never>
 ```
 
+* `sub.close()` ends the subscription and discharges it, as `close(own this)` on a `StreamBuffer` does.
 * Each `Subscription<T>` has its own buffer of `capacity` values and receives what is published after it was created.
 * `overflow` says what happens when a subscriber falls behind: `Suspend` (the publisher waits), `DropOldest`, or `DropNewest`. `sub.dropped()` counts the values it lost.
 * `T` must be copyable, since every subscriber receives each value.
-* `prices.close()` ends every subscriber's stream once its buffer is empty. Close the subscriptions before the `Broadcast` is freed.
+* `prices.close()` says that nothing more will be published, and ends every subscriber's stream once its buffer is empty. As on a `Channel`, it does not end the object itself. Close the subscriptions before the `Broadcast` is freed.
 
 ### 10.6 Rules
 
 * A stream has one reader at a time. To share the work between fibers, let them receive from one channel.
-* Cancelling the fiber that reads a stream acts on the wait it is in, as for any other wait (§7).
+* Cancelling the fiber that reads a stream ends the wait it is in (§3.6): a stream that can fail gives the `Cancelled` error of its source, and a `Stream<T, never>` ends.
 * Timing operators such as `debounce` and `sample`, and retry policies, are not included. They are choices about a program's behaviour, and they can be written with what is here: see `effective-bestie/examples/stream-operators.md`.
 
 ---

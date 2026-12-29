@@ -24,14 +24,14 @@ The callable is inlined, so this costs the two clock reads and the `record` call
 
 ## 2. Wrap an Object
 
-When every method of a type needs the behaviour, write a second implementation of its protocol that calls the first:
+When every method of a type needs the behaviour, write a second implementation of its abstract class that calls the first:
 
 ```bestie
-class TimedUserRepository impl UserRepository {
+class TimedUserRepository ext UserRepository {
     val ref inner:   UserRepository
     val ref metrics: Metrics
 
-    fun find(id: int): own User ? {
+    override fun find(id: int): own User ? {
         val start = monotonic()
         defer metrics.record("users.find", monotonic() - start)
         return inner.find(id)
@@ -43,17 +43,17 @@ val own users = TimedUserRepository.new(inner: sql.address(), metrics: metrics.a
 val own app   = UserService.new(users: users.address(), mailer: mailer.address())
 ```
 
-`UserService` does not change, and `main` shows that the repository is timed. This works only because `UserRepository` is a protocol; behaviour in free functions could not be wrapped this way ([Functions and classes](../functions-and-classes.md)).
+`UserService` does not change, and `main` shows that the repository is timed. This works because `UserRepository` is an abstract class; behaviour in free functions could not be wrapped this way ([Functions and classes](../functions-and-classes.md)).
 
-For a protocol with many methods, a processor can generate the wrapper class. It is a **new** type, so using it is still a visible choice in `main`.
+For an abstract class with many methods, a processor can generate the wrapper class. It is a **new** type, so using it is still a visible choice in `main`.
 
 ## 3. Wrap a Request
 
 A server has one place that every request goes through. Put the behaviour there, as middleware ([Web framework](web.md) §5):
 
 ```bestie
-class RequireRole impl Middleware {
-    fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response {
+class RequireRole ext Middleware {
+    override fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response {
         if (not allowed(req, route.val.roles)) { return Response.status(403, "forbidden") }
         return next.call(req)
     }

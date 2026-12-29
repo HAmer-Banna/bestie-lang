@@ -67,20 +67,41 @@ Method naming follows the target type:
 
 Rules:
 
-* Widening conversions are total
-* Narrowing conversions are checked
-* A checked narrowing conversion uses `try` when runtime validation is required
-* `@trusted` may suppress runtime checks, with the same responsibility model as other `@trusted`/`ptr` low-level operations — correctness is the programmer's to uphold
+**The type of a conversion says whether it can fail.** One that always has a result gives a plain `T`. One that may have none gives `T ! RangeError`, and is handled with `try` or `catch` like any error:
 
-Example:
+| From → to | Type of the result | Meaning |
+| --------- | ------------------ | ------- |
+| Integer → an integer type that holds every value of it (`int8` → `int32`, `uint8` → `int16`) | `T` | Exact |
+| Integer → any other integer type (`int32` → `int8`, `int32` → `uint32`, `uint32` → `int32`) | `T ! RangeError` | Exact, or an error |
+| Integer → float | `T` | The nearest value; a tie goes to the even one. Exact when it fits |
+| Float → a wider float | `T` | Exact |
+| Float → a narrower float | `T` | The nearest value. Too large gives an infinity; NaN stays NaN |
+| Float → integer | `T ! RangeError` | Rounds toward zero, as C does. NaN, an infinity, or a value outside the type is an error |
+| `char` → `int32`, `uint32`, or a wider integer | `T` | The Unicode scalar value |
+| Integer → `char`, `n as char` | `char ! RangeError` | An error for a surrogate, or above `0x10FFFF` |
 
 ```bestie
-val a: int64 = 5.toInt64()
-val own b    = 5.toStr()          // own str
-val c = try userInput.toUInt8()
+val a: int64 = 5.toInt64()             // exact
+val own b    = 5.toStr()               // own str
+val c = try userInput.toUInt8()        // userInput is an int: may not fit
+val d = 1e10.toInt32() catch int32.MAX // too large for int32
+val e = 300 as uint8                   // ❌ compile-time error: a constant is checked now
 ```
 
-Method syntax and `as` casting are equivalent explicit conversion surfaces.
+* Method syntax and `as` are two spellings of the same conversion: `n.toUInt8()` and `n as uint8` have the same type and the same check.
+* **A constant is converted at compile time.** The result is a plain `T`, and a value that does not fit is a compile-time error.
+* **`int` and `uint` count as 32 or 64 bits wide, whatever the target.** `int32` → `int` and `int` → `int64` always fit; `int64` → `int` may not, so it has the error form on every target. Code that compiles on one target therefore compiles on all of them, and on a 64-bit target the check costs nothing.
+* A value with a known range (`lang.md` §6.2) that fits the target type needs no check: a `Port` converts to `int32` as a plain `int32`. The `length` of an array or a slice, and `byteSize()`, are never negative, so `buf.length as uint` is a plain `uint`.
+* `@trusted` removes the check, and a value that does not fit is then undefined behavior.
+
+**Keeping the low bits — `truncateTo<T>()`.** Hashing, serialization, and device registers often need the low bits of a number, whatever the rest holds. That is a different operation with its own name:
+
+```bestie
+val low  = hash.truncateTo<uint32>()       // the low 32 bits of a uint64
+val bits = (-1 as int32).truncateTo<uint32>()   // 0xFFFF_FFFF — same width: the same bits
+```
+
+`x.truncateTo<T>()` works from any integer type to an integer type of the same or a smaller width. It never fails, needs no `try`, and is at most one instruction. To a wider type it is a compile-time error, because there is nothing to drop.
 
 ---
 
@@ -109,7 +130,7 @@ Signed integers support:
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `toStr()` | `str` | Decimal text by default |
+| `toStr()` | `own str` | Decimal text by default |
 | `toInt8()` … `toFloat64()` | target type | Explicit conversion (§2.1) |
 
 Arithmetic and bit helpers (`abs`, `sign`, `isZero`, `countOnes`, `leadingZeros`, `trailingZeros`, …) are extension functions in `bestie.lib.math` — see §2.7.
@@ -129,11 +150,11 @@ val big = n.toInt64()      // core
 ```bestie
 fun mulHigh(a: uint64, b: uint64): uint64 {
     val wide = a.toUInt128() * b.toUInt128()     // one `mul` on x86-64: rdx:rax
-    return (wide >> 64).toUInt64()
+    return (wide >> 64).truncateTo<uint64>()
 }
 ```
 
-* They have every operator and conversion of the other integers. Overflow follows the same rules (`lang.md` §15.1).
+* They have every operator and conversion of the other integers. Overflow follows the same rules (`lang.md` §22).
 * On 64-bit targets they live in register pairs. Addition, subtraction, comparison, shifts, and bitwise operations are a few instructions; multiplication of two widened 64-bit values is one. Division and remainder call a compiler support routine (`freestanding.md` §10.5), as C's `__int128` does.
 * On 32-bit targets every operation is a support routine or a short instruction sequence. The type is the same; the cost is the target's.
 * `Atomic<T>` does not accept them: they are wider than a machine word (`lib/concurrency.md` §5).
@@ -168,7 +189,7 @@ Unsigned integers support:
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `toStr()` | `str` | Decimal text by default |
+| `toStr()` | `own str` | Decimal text by default |
 | `toUInt8()` … `toFloat64()` | target type | Explicit conversion (§2.1) |
 
 Bit helpers live in `bestie.lib.math` — see §2.7.
@@ -206,13 +227,30 @@ Floating-point values support:
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `toStr()` | `str` | Explicit textual conversion |
+| `toStr()` | `own str` | Explicit textual conversion |
 | `toFloat32()` / `toFloat64()` / `toInt*()` | target type | Explicit conversion (§2.1) |
 | `isNaN()` | `bool` | IEEE 754 NaN check |
 | `isInfinite()` | `bool` | Positive or negative infinity |
 | `isFinite()` | `bool` | True when neither NaN nor infinity |
 
 The three classification predicates stay in core because `core/constants.md` §3.2 makes them normative: `T.NAN` is never equal to itself, so `.isNaN()` — not `== float64.NAN` — is the *only* correct test, and core must supply the operation it mandates.
+
+#### Comparing floats
+
+The operators follow IEEE 754 and compile to one machine comparison. A NaN is not less than, greater than, or equal to anything, so `<`, `<=`, `>`, `>=`, and `==` give `false` when either side is NaN, and `!=` gives `true`.
+
+Sorting and searching need more: a **total order**, in which any two values can be placed. That is what `compareTo` promises (`lib/utils.md` §4), so for floats it is defined separately:
+
+* Numbers are ordered as usual, with the infinities at the two ends.
+* `-0.0` and `0.0` are equal.
+* **NaN comes after every number**, and all NaNs are equal to each other.
+
+```bestie
+a < b                              // the machine comparison
+a.compareTo(b.address()) < 0       // the total order
+```
+
+This holds in generic code too: with `T = float64`, `a < b` is still the machine comparison. An algorithm whose correctness needs a total order, such as `sort`, calls `compareTo`. For every other primitive type the two are the same instructions.
 
 Rounding and sign helpers (`abs`, `floor`, `ceil`, `round`, `trunc`) are extension functions in `bestie.lib.math` — see §2.7 — alongside `sqrt`, `pow`, trigonometry, and linear algebra.
 
@@ -222,7 +260,7 @@ Half precision halves the memory and bandwidth of `float32` where 11 bits of pre
 
 * 2 bytes, aligned to 2. It has every operator, method, and constant of the other float types (`constants.md` §3).
 * **Results are identical on every target.** Where the hardware computes in binary16 (ARM64, x86-64 with AVX-512 FP16), each operation is one instruction. Elsewhere the compiler converts to `float32` (one instruction with x86-64 F16C), computes, and rounds back — and for `+`, `-`, `*`, `/`, and square root that gives exactly the correctly rounded binary16 result, so the value never depends on the target.
-* Conversions follow §2.1: `float16` → `float32` / `float64` is widening and exact; the other direction is a narrowing conversion, with the same rules as `float64` → `float32`.
+* Conversions follow §2.1: `float16` → `float32` / `float64` is exact; the other direction rounds to the nearest value, as `float64` → `float32` does.
 * At the C boundary, `float16` is `_Float16` (`api/foreign.md` §5.1).
 
 `bfloat16`, the truncated-`float32` format used in training, is not a core type yet; it belongs with portable SIMD (`vision.md` P1). There is no `float128` or 80-bit float: few targets compute them in hardware, so arbitrary precision is a third-party package's job and exact decimals are `Decimal64` / `Decimal128` in `bestie.lib.math` (`lib/math.md` §4b), and C's `long double` exists only at the boundary (`api/foreign.md` §5.4).
@@ -251,7 +289,7 @@ Half precision halves the memory and bandwidth of `float32` where 11 bits of pre
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `toStr()` | `str` | `"true"` or `"false"` |
+| `toStr()` | `own str` | `"true"` or `"false"`. Constant text, so nothing is allocated |
 | `toInt()` | `int` | `1` or `0` |
 
 ---
@@ -272,8 +310,8 @@ It is not a UTF-16 code unit and not a byte.
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `toStr()` | `str` | Single-character string |
-| `toInt32()` | `int32` | Unicode scalar value |
+| `toStr()` | `own str` | Single-character string |
+| `toInt32()` | `int32` | Unicode scalar value. For the other direction, `n as char`, see §2.1 |
 
 Classification (`isAscii`, `isDigit`, `isLetter`, …) is provided by `bestie.lib.strings`. Text-shaping behavior such as locale-aware casing, normalization, and segmentation belongs there too.
 
@@ -409,7 +447,7 @@ if (ext.toLower() == "png") { … }
 Rules:
 
 * `s[i]` is raw byte access, not character access
-* `s[-i]` is end-relative byte access — `s[-1]` is the last byte; sugar for `s[s.byteSize() - i]`
+* `s[-i]` is end-relative byte access — `s[-1]` is the last byte; short for `s[s.byteSize() - i]` (§5.4)
 * `s.char(i)` is the explicit Unicode-aware path
 * Bestie intentionally does not overload a single ambiguous `length()` meaning in core
 
@@ -472,23 +510,24 @@ val pair: (int, str) = (7, "days")
 * Tuple layout is compile-time known
 * No heap allocation is required
 * Tuples are positional, not nominal
+* A tuple with an `own` part is **move-only**, like an `enum` that owns its payload (`memory.md` §4.3). Destructuring moves the parts out, and each name that takes an owner says `own`: `val (own reader, own writer) = try pipe()`
 
 ### Operations
 
 | Operation | Meaning |
 | --------- | ------- |
 | `t.0`, `t.1`, ... | Positional field access |
-| `val a, b = t` | Destructuring |
-| `return x, y` | Tuple return shortcut |
+| `val (a, b) = t` | Destructuring (`lang.md` §4.5) |
+| `return (x, y)` | Return several values |
 
 Example:
 
 ```bestie
 fun divMod(x: int, y: int): (int, int) {
-    return x / y, x % y
+    return (x / y, x % y)
 }
 
-val q, r = divMod(10, 3)
+val (q, r) = divMod(10, 3)
 ```
 
 Tuples do not define domain behavior.
@@ -544,7 +583,7 @@ Rules:
 | Operation | Meaning |
 | --------- | ------- |
 | `arr[i]` | Element access — **panics** if out of bounds |
-| `arr[-i]` | Access from the end — `arr[-1]` is the last element. Sugar for `arr[arr.length - i]` |
+| `arr[-i]` | Access from the end — `arr[-1]` is the last element. Short for `arr[arr.length - i]` |
 | `arr[i] = v` | Element assignment on a `var` array — **panics** if out of bounds |
 | `arr[lo..hi]` | A borrowed `slice<T>` view over `[lo, hi)`; **no copy**. See §6 |
 | `for (x in arr)` | Iterate over all elements |
@@ -553,7 +592,7 @@ When the index is a compile-time constant, the bounds check is resolved at compi
 
 ### 5.4 Negative Indexing
 
-A negative index counts from the end. It is pure syntax — `arr[-i]` lowers to `arr[arr.length - i]`, and because `length` is a constant, that subtraction is folded away:
+A minus sign written at the start of an index counts from the end. `arr[-i]` means `arr[arr.length - i]`, and because `length` is a constant, the subtraction is folded away when `i` is one too:
 
 ```bestie
 var xs : array<int>[] = {10, 20, 30, 40, 50}
@@ -563,7 +602,18 @@ val penult = xs[-2]    // 40
 xs[-1] = 99            // xs → {10, 20, 30, 40, 99}
 ```
 
-Out-of-range negative indices **panic**, identically to positive ones. `0` and `-0` are the same index.
+**It is the written minus that counts from the end, not the value.** This keeps a wrong index an error instead of a wrong element:
+
+```bestie
+var k = 1
+xs[-k]                 // the last element: the minus is written
+k = -1
+xs[k]                  // panics: -1 is out of bounds, as any other bad index
+```
+
+* In `arr[-i]`, `i` runs from `1` to `length`. Anything else panics, `0` included: `arr[arr.length - 0]` is past the end.
+* The constant `-0` as an index is a compile-time error, because it looks like the first element and is not.
+* The same rule holds for the bounds of a slice (§5.5), for `slice<T>`, for the bytes of a `str`, and for a collection whose elements have places (`lang.md` §15.3).
 
 ### 5.5 Slicing
 
@@ -820,8 +870,29 @@ A `slice<T>` implements `Iterable<T>`, so `for/in`, indexing, negative indexing,
 `slice<T>` is a fat view with a compiler-checked lifetime (`memory.md` §13). It is not `ref` and not `ptr<T>`. `str` (§3) and the callable view `fn[](P) -> R` (`fp.md` §6.4) follow the same rules.
 
 * It **cannot outlive its source** and **cannot be stored in a field of a `class` or a `data class`**.
-* It may be passed into calls. Returning a view is valid only when it comes from a parameter, the receiver `this` included, or from constant data (the result cannot outlive that source).
+* It may be passed into calls. Returning a view is valid only when it comes from a parameter, the receiver `this` included, or from constant data (*Returning a View*, below).
 * While a `slice<T>` is alive, the source **cannot be mutated in a way that would move or free its storage** — for example, a `List<T>` cannot grow/reallocate while a slice views it. The compiler rejects such use.
+
+### Returning a View
+
+A function may return a view of what it was given. The caller must then know **which** argument the view looks into, because that is the one that has to stay alive:
+
+```bestie
+fun longer(a: str, b: str): str = if (a.byteSize() >= b.byteSize()) a else b
+fun firstWord(text: str, separators: str): str { … }     // returns a part of text
+
+val own line = input() ?: return
+val word = firstWord(line, " \t")      // word depends on line only
+```
+
+**The compiler finds it from the body and records it with the function**, as it does for an inferred error set (`exceptions.md` §3.5). Nothing is written in the signature:
+
+* The result of `longer` depends on both `a` and `b`, so it ends with the shorter-lived of the two. The result of `firstWord` depends on `text`, so `separators` may be a temporary.
+* Freeing, moving, or growing a source while the result is still used is a compile-time error at that line, which names the parameter: `'word' views 'line' (parameter 'text' of firstWord)`.
+* A result that is always constant text depends on nothing.
+* **When the body is not known at the call**, the result depends on every argument that a view could come from, the receiver included. That is the case for a `virtual` or `abstract` method and for a call through `fn` or `fn[]`. A `foreign fun` cannot return a view: C returns a `ptr<T>`.
+* **A view read through a pointer parameter**, as in `fun nameOf(u: ptr<const User>): str = u.val.name`, depends on the object. The compiler checks it when the argument is `user.address()`, written in the call. With a pointer that was made earlier, the lifetime is the programmer's to uphold, as it already is for the pointer.
+* `bestie doc` prints the dependency, because a change of it can break callers.
 
 ### Values That Hold a View
 
@@ -831,7 +902,7 @@ A view may be part of a larger value. That value is then **itself a view**, and 
 | ------ | ------- |
 | A tuple or an optional | `xs.splitAt(n)` returns `(slice<T>, slice<T>)` |
 | An `enum` with a view as a payload | `Text(str)` and `Blob(slice<byte>)` in `DbValue` (`api/db.md` §5.1) |
-| A local array whose elements are views | `array<DbValue>[2]`, the parameters of a query |
+| A local array whose elements are views | `array<str>[2]`, the arguments of a program to start |
 | A lambda that captures a view | `[xs](i: int) => xs[i]` |
 | A `value class` with a view in a field, or as a type argument | `Match` with its `text: str` (`lib/regex.md` §4.2); the adapters of `Sequence<T>` (`lib/functional.md`) |
 
@@ -900,8 +971,9 @@ val r3 = 'a'..='z'
 * `range<T>` is a value type
 * Constant ranges are compile-time resolved
 * Runtime ranges are stack values
-* `range<T>` implements `Iterable<T>`
 * `T` must implement `Comparable`
+* A range of integers or of `char` implements `Iterable<T>` and has a `length`. Other ranges, such as `range<float64>`, have neither: there is no next value after `0.5`, so nothing decides the step. They can be tested, matched in a `case`, and used as a constraint. To step through floats, loop over integers and compute: `for (i in 0..=10) { plot(i.toFloat64() / 10.0) }`
+* The end of an inclusive range is never passed, so `0..=uint8.MAX` visits 256 values and does not overflow
 
 ### Operators and Syntax
 
@@ -909,15 +981,15 @@ val r3 = 'a'..='z'
 | ------ | ------- |
 | `a..b` | Exclusive upper bound |
 | `a..=b` | Inclusive upper bound |
-| `for (x in r)` | Iterate through the range |
+| `for (x in r)` | Iterate through a range of integers or `char` |
 
 ### Methods
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `length` | `int` | Number of values in the range — read like a field, as on `array<T>` (§5.6) |
-| `contains(value: T)` | `bool` | Membership test |
-| `mid()` | `T` | Midpoint when meaningful for `T` |
+| `length` | `int` | Number of values in a range of integers or `char` — read like a field, as on `array<T>` (§5.6). **Panics** when the count does not fit an `int`, as for `int.MIN..int.MAX` |
+| `contains(value: T)` | `bool` | Membership test. NaN is in no range |
+| `mid()` | `T` | Midpoint of a range of numbers, rounded toward the start. The computation cannot overflow |
 | `isEmpty()` | `bool` | Empty or reversed range |
 
 Example:
@@ -1043,7 +1115,7 @@ As with `T ?`, this is the only spelling — there is no named `result<T, E>` ty
 Matching on a failure matches the **error set** directly, inside a `catch` — there is no `Ok` / `Err` wrapper to destructure:
 
 ```bestie
-try connect() catch |e| switch (e) {
+connect() catch |e| switch (e) {
     case NetworkError.Timeout => retry()
     case NetworkError.Refused => giveUp()
 }
@@ -1247,7 +1319,7 @@ Bestie's core type surface is intentionally compact:
 * `array<T>[N]` is a C array: static length in the type, always fully initialized, flat row-major in every dimension, no decay to a pointer, and `arr.length` rather than `size()`
 * Indexing is uniform: `[i]` panics out of bounds, `[-i]` counts from the end, `[lo..hi]` slices — the same on `array<T>`, `str`, and (in lib) array-backed `List<T>`
 * `slice<T>` is a borrowed, zero-copy view and the way to pass any-length data; owned copies are explicit (`.toList()` via `bestie.lib.collections`, or `copyFrom` into an array)
-* Conversions are explicit
+* Conversions are explicit, and one that can lose the value gives `T ! RangeError`. `truncateTo<T>()` keeps the low bits (§2.1)
 * `ptr<T>` remains isolated in `memory.md`
 * `List<T>` is a dynamic collection and lives in `bestie.lib.collections` — see `lib/collections.md`
 

@@ -34,7 +34,7 @@ var s : str = "hello"          // binding rebindable, but str has no mutation AP
 
 | Mechanism | Means | Positions | Depth |
 | --------- | ----- | --------- | ----- |
-| `const` | The value is fixed | `const NAME: T = <compile-time expr>` · `ptr<const T>` | Shallow — this access path |
+| `const` | The value is fixed | `const NAME: T = <compile-time expr>` · `ptr<const T>` | A named constant: the whole value, with everything it owns (`lang.md` §4.1). `ptr<const T>`: shallow, this access path |
 | `immutable` | The mutation API is unavailable | `immutable class C { }` · `List<T>.immutable` | Deep |
 | `val` / `var` | The binding is fixed, or not | binding · field | Binding only |
 
@@ -51,8 +51,8 @@ That single rule replaces a table of special cases. In particular it explains wh
 **`immutable` is freeze, never persist.** It never turns a mutating call into one that returns a new value:
 
 ```bestie
-val ls : List<int>.immutable = ...
-val ls2 = ls.add(4)      // ❌ compile-time error: 'add' is not available on an immutable list
+val own ls : List<int>.immutable = ...
+val own ls2 = ls.add(4)      // ❌ compile-time error: 'add' is not available on an immutable list
 ```
 
 A persistent collection — where `add` returns a new collection — is deliberately absent. `List<T>` is a `class` with an owned heap buffer, so `ls.add(4)` returning a new list would hand the caller an `own` obligation from a call that reads like an update, and a loop over it orphans one allocation per iteration. Making that cheap requires structural sharing, which requires refcounting to know when a shared node dies — and `own` guarantees exactly one owner, so there is nothing to share. Bestie has no garbage collector to absorb the difference, so the honest answer is to remove the operation rather than redirect it.
@@ -190,7 +190,7 @@ immutable class Config {
     own host: str
 }
 
-val cfg = Config.new(port: 8080, host: "localhost")
+val own cfg = Config.new(port: 8080, host: "localhost")
 cfg.port = 9090    // ❌ compile-time error — the type is immutable
 ```
 
@@ -208,9 +208,9 @@ An `immutable class` may not declare `var` fields or `var` properties, and may n
 
 | Declaration | Rebind? | Mutate? |
 | ----------- | ------- | ------- |
-| `var ls : List<int>` | ✅ | ✅ |
-| `val ls : List<int>` | ❌ | ✅ — the binding is frozen, the list is not |
-| `val ls : List<int>.immutable` | ❌ | ❌ — mutation API unavailable |
+| `var own ls : List<int>` | ✅ | ✅ |
+| `val own ls : List<int>` | ❌ | ✅ — the binding is frozen, the list is not |
+| `val own ls : List<int>.immutable` | ❌ | ❌ — mutation API unavailable |
 | `const ls : Set<int> = {1,2,3}` | ❌ | ❌ — literal only, `.rodata` |
 
 An immutable collection is obtained either by constructing one directly or by freezing a mutable one:
@@ -244,7 +244,7 @@ frozen.add(3)                        // ❌ 'add' is not available
 
 * **`.address()` respects the binding.** The address of a `val` or `const` of a value type is a `ptr<const T>`, so a frozen value cannot be changed through a pointer to it (`memory.md` §8.3)
 * **`const p: ptr<T>`** is an address fixed at compile time, made with `ptr<T>.fromAddr(u)` (`memory.md` §8.7)
-* `const` here is **shallow** — it freezes exactly one level of indirection, per C. Nested pointers apply it independently at each level (`memory.md` §8.6).
+* `const` in `ptr<const T>` is **shallow** — it freezes exactly one level of indirection, per C. Nested pointers apply it independently at each level (`memory.md` §8.6).
 * The address word is `p.addr` (`uint`); `p.toStr()` / `"${p}"` print that address, not `p.val` (`memory.md` §8.4.2)
 * A pointer has no index form. `p.offset(i).val = v` follows the same pointee rule as `p.val = v`; for many elements, use `p.toSlice(n)` (`memory.md` §8.5.2)
 
@@ -265,17 +265,19 @@ frozen.add(3)                        // ❌ 'add' is not available
 | `str` · `own str` | value type: a view · an owner | ❌ none | ✅ | no-op | ✅ |
 | `tuple` | value type | ❌ none | ✅ | no-op | ✅ |
 | `range<T>` | value type | ❌ none | ✅ | no-op | ✅ |
-| `data class` | data class | ❌ none | ✅ | no-op | ❌ |
-| `enum` | enum | ❌ none | ✅ | no-op | ✅ (tag-only) |
-| `value class` | value class | fields only | ✅ freezes all fields | no-op | ❌ |
+| `data class` | data class | ❌ none | ✅ | no-op | ✅ |
+| `enum` | enum | ❌ none | ✅ | no-op | ✅ |
+| `value class` | value class | fields only | ✅ freezes all fields | no-op | ✅ |
 | `array<T>[N]` | core value type | ✅ elements (`var`) | ✅ freezes all elements | n/a — `val` is enough | ✅ literal only |
 | `slice<T>` | core view | ❌ (`slice<var T>` ✅) | ✅ | n/a — use `slice<T>` | ❌ |
-| `class` / `open` / `abstract` | class | ✅ | ❌ reference only | ✅ `immutable class` | ❌ |
+| `class` / `open` / `abstract` | class | ✅ | ❌ reference only | ✅ `immutable class` | ✅ made by a `@pure` constructor |
 | `List<T>` `Set<T>` `Map<K,V>` | lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ✅ literal only |
 | `Deque<T>` `PriorityQueue<T>` | lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ❌ |
 | `ptr<T>` | raw pointer | ✅ | ❌ no rebind only | n/a — use `ptr<const T>` | ✅ fixed address only |
 | `ptr<const T>` | pointer-to-const | ❌ through it | binding: depends | n/a | ✅ fixed address only |
-| `T ?` / `T ! E` | core syntax | variant: ❌ / contents: depends | depends on `T` | follows `T` | ❌ |
+| `T ?` / `T ! E` | core syntax | variant: ❌ / contents: depends | depends on `T` | follows `T` | `T ?`: ✅ when `T` is · `T ! E`: ❌ |
+
+A `const` needs every part of the value to be constant as well. The full rule is in `lang.md` §4.1.
 
 ---
 

@@ -35,10 +35,10 @@ The reasoning applies uniformly:
 
 * Each allocator has **mutable internal state** (an allocation cursor, a used-bytes counter, allocation records)
 * Each allocator has **identity** — copying an arena would produce two objects that believe they own the same backing buffer, leading to double-free
-* Each allocator **owns its backing memory** via a raw `ptr<byte>` that it is responsible for freeing through `release()`
+* Each allocator **owns its backing memory** via a raw `ptr<byte>` that its `deinit` frees
 * `value class` is copy-by-value and cannot contain `own` fields — neither property is compatible with a mutable memory region
 
-Field ownership inside allocators uses raw `ptr<byte>` for the backing buffer. `ptr<T>` carries no ownership qualifier — the allocator itself is the owner and discharges the obligation through `release()`. All other internal fields (capacity, used bytes) are plain integer primitives with no qualifier.
+Field ownership inside allocators uses raw `ptr<byte>` for the backing buffer. `ptr<T>` carries no ownership qualifier — the allocator itself is the owner, and its `deinit` gives the memory back when the allocator is freed (`core/memory.md` §7.5). All other internal fields (capacity, used bytes) are plain integer primitives with no qualifier.
 
 ---
 
@@ -51,40 +51,44 @@ It allows fast allocation and bulk deallocation with well-defined lifetime seman
 ### Construction
 
 ```bestie
-val arena = Arena.new(1, MB)
+val own arena = Arena.new(1, MB)
+defer arena.free()                 // gives back everything that was allocated in it
 ```
 
-* `size: int` — numeric size
+* `size: int` — numeric size of one block
 * `unit: SizeUnit` — enum (`KB`, `MB`, `GB`)
 
 ### Allocation
 
+`Arena` implements `GlobalAllocator` (§4a.1), so it has the same typed methods as `heap`:
+
 ```bestie
-val n = arena.add(42)         // ptr<int>
-val xs = arena.add(listOfInts) // ptr<List<int>>
+val n   = arena.create(42) ?: panic("out of memory")                          // ptr<int>
+val tmp = arena.createSlice(xs.size(), fill: 0) ?: panic("out of memory")     // slice<var int>
+tmp.copyFrom(xs[..])                                                          // xs: List<int>
 ```
 
-* `add(T)` allocates a single value and returns a `ptr<T>` into arena-owned storage
-* `add(List<T>)` allocates a contiguous sequence and returns a `ptr<List<T>>` into arena-owned storage
+* An allocation moves a cursor forward, past the padding that the type's alignment needs. That is a few instructions.
+* When a block is full, the arena takes another one of the same size from `heap`, or a larger one for a request that would not fit. Blocks are never moved, so addresses stay valid. The result is absent only when `heap` has no memory left.
+* `free` on a single allocation does nothing, and so `destroy` and `destroySlice` do nothing either. The memory comes back all at once.
 
 All allocations belong to the arena and share the same lifetime.
 
 ### Lifetime Control
 
 ```bestie
-arena.reset()   // reuse memory
-arena.release() // invalidate arena
+arena.reset()   // forget every allocation, and keep the blocks for the next round
+arena.free()    // give the blocks back; the arena is gone
 ```
 
-* `reset()` clears all allocations but keeps the arena usable
-* `release()` permanently invalidates the arena; further safe use is rejected when statically provable
+`reset()` at the end of a frame, a request, or a message is what an arena is for: the next round allocates from the same blocks, and `heap` is not touched again.
 
 ### Rules
 
-* Arenas do not move memory after allocation
-* Arenas do not escape their owning scope
-* A `ptr<T>` returned by `add` is programmer-owned: use after `release()` is a dangling pointer — not a compile-time error
-* Arenas do not participate in ordinary `own` transfer semantics
+* The arena is an ordinary `own` object. Forgetting to free it is a leak error, and using it after `free()` is a compile-time error.
+* A `ptr<T>` or a slice from an arena must not be used after `reset()` or `free()`. For a pointer this is the programmer's to uphold, as for every `ptr<T>`.
+* It holds copyable values (§4a.1.1). An object with an owner is made with `Type.new()`.
+* An `Arena` is not thread-safe. Give each thread its own.
 
 ---
 
@@ -97,47 +101,56 @@ It is useful when memory limits must be strict and known in advance.
 ### Construction
 
 ```bestie
-val fixed = FixedBuffer.new(4, KB)
+val own fixed = FixedBuffer.new(4, KB)
+defer fixed.free()
 ```
 
 ### Allocation
 
+`FixedBuffer` implements `GlobalAllocator` as well:
+
 ```bestie
-val p = fixed.alloc(256) // ptr<byte> ?
+val header = fixed.create(Header.new(version: 1)) ?: return      // ptr<Header>
+val bytes  = fixed.alloc(size: 256, align: 64)                   // ptr<byte> ? — raw memory
 ```
 
 Semantics:
 
-* Success returns a present `ptr<byte>`
-* Capacity exhaustion returns absent
+* Success returns a present result, aligned as the type or the caller asks
+* Capacity exhaustion returns absent. The padding for alignment counts toward the capacity
 * No implicit heap fallback is allowed
 
 ### Lifetime Control
 
 ```bestie
-fixed.reset()   // clears allocation cursor
-fixed.release() // invalidates backing region
+fixed.reset()   // clears the allocation cursor
+fixed.free()    // gives the region back
 ```
 
 ### Rules
 
-* Capacity is fixed after creation
+* Capacity is fixed after creation. This is the difference from an `Arena`, which adds blocks
 * Allocation order is deterministic
 * No hidden reallocation or growth
+* The other rules of an `Arena` (§2) hold here too
 
 ---
 
 ## 4. Debug
 
-`Debug` is a **`class`** that wraps another allocator and adds diagnostics.
+`Debug<A>` is a **`class`** that wraps another allocator and adds diagnostics.
 
 It is intended for leak tracking, double-free detection, and usage reporting in development builds.
 
 ### Construction
 
 ```bestie
-val arena = Arena.new(1, MB)
-val debug = Debug.new(arena)
+val own arena = Arena.new(1, MB)
+defer arena.free()
+val own debug = Debug.new(arena.address())     // Debug<Arena>: points at the arena, does not own it
+defer debug.free()
+
+val p = debug.create(42) ?: panic("out of memory")
 ```
 
 ### Diagnostics
@@ -149,6 +162,7 @@ debug.assertNoLeaks()
 
 ### Rules
 
+* `Debug<A>` implements `GlobalAllocator` and passes every call on to the allocator it wraps, which must live longer than it does
 * Debug instrumentation must not hide ownership boundaries
 * Debug wrapper must preserve the wrapped allocator's allocation semantics
 * Debug features add visibility, not policy changes
@@ -159,7 +173,7 @@ debug.assertNoLeaks()
 
 ### 4a.1 `GlobalAllocator`
 
-The protocol a program's heap allocator implements (`core/freestanding.md` §3.4):
+The protocol of every allocator: the program's own (`core/freestanding.md` §3.4), `Heap`, `Arena`, `FixedBuffer`, and `Debug`:
 
 ```bestie
 protocol GlobalAllocator {
@@ -170,7 +184,8 @@ protocol GlobalAllocator {
 
 * `alloc` returns absent when memory is exhausted; the compiler-generated allocation path turns that into a panic, or into an error for fallible allocation APIs.
 * `free` always receives the size and alignment of the original allocation — deallocation is sized (`memory-layout.md` §10).
-* One module-level `val` per program is registered with `@globalAllocator`. On hosted targets it replaces the default allocator; on freestanding targets it is the only one.
+* A function that allocates for its caller takes the allocator as a parameter: `fun <A impl GlobalAllocator> build(a: A)`, called as `build(heap)` or `build(arena.address())`. As with collections (`utils.md` §2.3), `ptr<A>` implements the protocol whenever `A` does, so an arena is passed by address and never copied.
+* One module-level `val` per program is registered with `@globalAllocator`. It must be safe to call from several threads, so an `Arena` or a `FixedBuffer` cannot be registered. On hosted targets it replaces the default allocator; on freestanding targets it is the only one.
 
 ### 4a.1.1 Typed Allocation
 
@@ -206,7 +221,7 @@ Rules:
 * **The type supplies size and alignment.** There is no cast and no `sizeOf` at the call: `create` calls `alloc(sizeOf(T), alignOf(T))`, `createSlice` calls `alloc(n * strideOf(T), alignOf(T))`.
 * **Memory is always initialized**, as every array element is (`core/types.md` §5.2). There is no uninitialized-allocation method; code that needs one, such as an allocator wrapping another, calls `alloc` directly.
 * **Deallocation is sized without a header.** `destroy` frees `sizeOf(T)` bytes; `destroySlice` frees `s.length * strideOf(T)` bytes, because a slice carries its length (`core/memory-layout.md` §10).
-* **Exhaustion is absent**, as in `alloc` and `FixedBuffer.alloc`. The caller decides what running out means — `?: panic(...)`, a fallback, or an error.
+* **Exhaustion is absent**, as in `alloc`. The caller decides what running out means — `?: panic(...)`, a fallback, or an error.
 * `T` must be copyable (`core/memory.md` §6.1). This is raw memory for values; an object with an owner and a `deinit` is `Type.new()`. `destroy` therefore runs no cleanup.
 * `createSlice` panics on negative `n`. `n == 0` gives an empty slice without allocating; `destroySlice` of an empty slice does nothing.
 * `destroy` and `destroySlice` must receive memory from the same allocator, unchanged. That is the programmer's to uphold; `Debug` (§4) reports violations.

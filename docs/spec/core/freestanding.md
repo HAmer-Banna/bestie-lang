@@ -205,7 +205,7 @@ when (target.arch == "x86_64") {
 
     val cr3 = asm("mov {0}, cr3", out(reg) uint64)                // one output
 
-    val lo, hi = asm("rdtsc", out("eax") uint32, out("edx") uint32)  // two outputs: a tuple
+    val (lo, hi) = asm("rdtsc", out("eax") uint32, out("edx") uint32)  // two outputs: a tuple
 
     asm("wrmsr", in("ecx") msr, in("eax") lo, in("edx") hi)       // inputs only
 

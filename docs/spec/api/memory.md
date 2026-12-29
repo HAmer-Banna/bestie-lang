@@ -36,6 +36,7 @@ No hardware semantics exist in the core language. `ptr<T>` can address memory; i
 * Garbage collection
 * Implicit synchronization or hidden fences
 * Pointer arithmetic helpers — `ptr<T>` already has them (`core/memory.md` §8.5)
+* Mapping files into memory (see `bestie.api.fs` §9.1) or sharing memory between processes (see `bestie.api.ipc` §8)
 * An "unsafe" escape hatch — `ptr<T>` and `@trusted` are already explicit and searchable
 
 ---
@@ -79,10 +80,10 @@ class MmioRegion<T> {
     fun write(index: int, value: T): void
     fun region(): MemoryRegion
     fun count(): int
-    fun free(): void
+    fun close(own this): void       // ends the mapping
 }
 
-fun map<T>(region: MemoryRegion): own MmioRegion<T> ! MemoryError
+fun <T> map(region: MemoryRegion): own MmioRegion<T> ! MemoryError
 ```
 
 `map<T>` establishes a typed mapping over a region. `index` is in **units of `T`**, not bytes — `read(2)` on an `MmioRegion<uint32>` reads the register at byte offset 8.
@@ -92,7 +93,7 @@ Rules:
 * `map<T>` fails with `MemoryError.Misaligned` unless `region.base` satisfies `alignOf(T)`, and with `MemoryError.SizeMismatch` unless `region.size` is a whole multiple of `strideOf(T)`.
 * On a hosted platform `map<T>` requires privilege and fails with `MemoryError.PermissionDenied` without it. On bare metal it typically succeeds for any well-formed region.
 * An out-of-range `index` **panics**, exactly as `array<T>` does (`core/types.md` §5). A register index outside the mapping is a violated invariant, not a recoverable condition.
-* The mapping is `own`. It is released by `free()`, never implicitly.
+* The mapping is `own`. `close()` consumes it (`io.md` §7.2); nothing ends it implicitly. A driver that runs until power-off keeps it in the object that lives as long.
 
 ### 5.1 Example — a UART driver
 
@@ -114,12 +115,11 @@ fun putc(uart: ptr<MmioRegion<uint32>>, c: byte): void {
     // Spin until the transmitter is ready. Each read reaches the device.
     while ((uart.val.read(REG_STATUS) & TX_READY) == 0) { }
 
-    fence(Ordering.Release)              // prior writes land before this one
     uart.val.write(REG_DATA, c.toUInt32())
 }
 ```
 
-The `while` loop is the reason this API exists. A normal `ptr<uint32>` read in that position could be hoisted out of the loop by the optimizer — the compiler is entitled to assume memory it can see does not change on its own — producing an infinite loop. An `MmioRegion` read cannot be (§6).
+The `while` loop is the reason this API exists. A normal `ptr<uint32>` read in that position could be hoisted out of the loop by the optimizer — the compiler is entitled to assume memory it can see does not change on its own — producing an infinite loop. An `MmioRegion` read cannot be (§6). No barrier is needed here, because only the device is accessed, and those accesses keep their order.
 
 ---
 
@@ -137,17 +137,23 @@ Every `MmioRegion.read` and `MmioRegion.write` is a **device access**, and the c
 
 **These guarantees apply only to `MmioRegion`.** A raw `ptr<T>` gets none of them — `core/memory.md` §8 defines `ptr<T>` as ordinary memory access, and the optimizer treats it as such. That separation is deliberate: making every `ptr<T>` volatile would cost every program to serve a few.
 
-**What volatile does *not* give you** is ordering against *ordinary* memory, or against another CPU. MMIO accesses are ordered relative to each other, and nothing more. Where a device write must not be observed before an ordinary memory write — a DMA descriptor written to RAM before a doorbell register is rung — an explicit barrier is required.
+**What volatile does *not* give you** is ordering against *ordinary* memory, or against another CPU. MMIO accesses are ordered relative to each other, and nothing more. Where a device write must not be observed before an ordinary memory write — a DMA descriptor written to RAM before a doorbell register is rung — an explicit `deviceFence` is required (§6.1).
 
 ### 6.1 Barriers
 
 ```bestie
-fun fence(o: Ordering): void
 fun deviceFence(o: Ordering): void
 ```
 
-* `fence` is a **CPU memory barrier**, with the ordering vocabulary of `core/concurrency.md` §8.3. It orders ordinary memory accesses.
-* `deviceFence` additionally drains the write path to devices. On targets where the two are identical it lowers to the same instruction; on targets with a separate I/O ordering domain it does not.
+`deviceFence` orders ordinary memory accesses **and** device accesses against each other, with the ordering vocabulary of `core/concurrency.md` §8.3. It is what a driver needs when it shares memory with a device:
+
+```bestie
+ring.val[slot] = descriptor              // ordinary memory, which the device reads
+deviceFence(Ordering.Release)            // the descriptor is there before the device is told
+regs.write(REG_DOORBELL, slot.toUInt32())
+```
+
+`fence` from `bestie.lib.concurrency` (§5.1 there) orders ordinary memory between CPUs only. On many targets a device does not take part in that order, so `fence` in place of `deviceFence` is a bug that shows up only on some machines.
 
 There are **no implicit fences.** An `MmioRegion` access emits no barrier of its own, because a barrier per access is a cost every driver would pay and few need at every access. Ordering across domains is written where it is needed.
 
@@ -155,7 +161,7 @@ There are **no implicit fences.** An `MmioRegion` access emits no barrier of its
 
 ## 7. Safety Rules
 
-1. **No aliasing of MMIO regions.** Two `MmioRegion` values covering overlapping addresses are a bug the type system prevents by construction: a mapping is `own`, so it cannot be copied, and `map<T>` fails with `MemoryError.AlreadyMapped` for a region already mapped in this program.
+1. **No aliasing of MMIO regions.** Two `MmioRegion` values covering overlapping addresses are a bug the type system prevents by construction: a mapping is `own`, so it cannot be copied, and `map<T>` fails with `MemoryError.AlreadyMapped` for a region already mapped in this program. On a freestanding target there is no list of mappings, because nobody could pay for it unseen. There the check is not made, and keeping regions apart is the job of the driver.
 2. **No sharing across threads without ownership transfer.** `MmioRegion` follows the ordinary rules (`core/concurrency.md` §4) — `move` it into the thread that drives the device.
 3. **No implicit synchronization.** See §6.1.
 4. **All side effects are explicit.** A device access is a method call on a mapping, never a field read.
@@ -185,7 +191,7 @@ errors MemoryError {
     InvalidRegion,      // base + size wraps, or size is zero
     Misaligned,         // base does not satisfy alignOf(T)
     SizeMismatch,       // size is not a whole multiple of strideOf(T)
-    AlreadyMapped,      // the region overlaps a live mapping
+    AlreadyMapped,      // the region overlaps a live mapping (not checked on a freestanding target)
     PermissionDenied,   // hosted platform, insufficient privilege
     Unsupported         // the target has no MMIO facility
 }
@@ -213,7 +219,7 @@ Cache maintenance, TLB operations, and architecture-specific barriers belong the
 | Layer | Responsibility |
 | ----- | -------------- |
 | Core language | `ptr<T>`, ownership, `sizeOf` / `alignOf` / `strideOf` / `offsetOf` |
-| `bestie.lib.concurrency` | `Ordering`, atomics |
+| `bestie.lib.concurrency` | `Ordering`, atomics, `fence` |
 | `bestie.lib.allocators` | General-purpose allocation |
 | `bestie.api.memory` | MMIO, volatile access, barriers |
 | `bestie.api.os` | Process and OS resources — absent on bare metal |

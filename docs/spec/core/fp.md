@@ -115,14 +115,16 @@ Valid calls:
 ```bestie
 connect()
 connect("db.local")
-connect(port = 5433)
-connect(host = "db.local", secure = false)
+connect(port: 5433)
+connect(host: "db.local", secure: false)
 ```
 
 Rules:
 
 * Default values are compile-time constants or compile-time evaluable expressions
-* Keyword arguments are resolved at compile time
+* A keyword argument is written `name: value`, as in `.new(port: 8080)`. There is one spelling for functions, methods, and constructors
+* Keyword arguments come after positional ones, and are evaluated in the order the call writes them (`lang.md` §15.6)
+* Keyword arguments are resolved at compile time. When several functions share a name, `oop.md` §2.1 says which one is called
 * Argument reordering is allowed only when using keywords
 * No runtime dispatch or allocation is introduced
 * Defaults are applied at the call site during compilation
@@ -489,32 +491,25 @@ Rules:
 
 ---
 
-### 5.2 Tuple Return Shortcut
+### 5.2 Returning Several Values
 
 ```bestie
 fun stats(x: int): (int, int, int) {
-    return x, x * 2, x * 3
+    return (x, x * 2, x * 3)
 }
-```
-
-Equivalent to:
-
-```bestie
-return (x, x * 2, x * 3)
 ```
 
 Rules:
 
-* Function return type must be a tuple
-* Number and order of returned values must match the tuple type
-* No runtime transformation is introduced
+* A tuple is always written with its parentheses, in a type, a value, and a destructuring. `return x, y` and `val a, b = t` are compile-time errors
+* Number, order, and types of the values must match the tuple type
 
 ---
 
-### 5.3 Tuple Destructuring (Capture Shortcut)
+### 5.3 Tuple Destructuring
 
 ```bestie
-val a, b = divMod(10, 3)
+val (a, b) = divMod(10, 3)
 ```
 
 Equivalent to:
@@ -536,7 +531,7 @@ Rules:
 ### 5.4 Ignoring Values with `_`
 
 ```bestie
-val quotient, _ = divMod(10, 3)
+val (quotient, _) = divMod(10, 3)
 ```
 
 Rules:
@@ -653,7 +648,7 @@ These are the same checks the compiler already performs for slices, so `fn[]` ad
 Inside a generic parameter list, `fn(T) -> R` is also a **constraint**: `F impl fn(T) -> R` accepts any callable of that shape — a named function, any lambda, a `fn`, a `fn[]`, a `foreign fn`, or a type that implements `fn(T) -> R` (§6.7). The function is monomorphized for each distinct `F`, exactly like any other generic parameter (`lang.md` §7.1).
 
 ```bestie
-fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): List<R>
+fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): own List<R>
 
 val own ys = map(nums[..], x => x * 2)
 ```
@@ -1004,6 +999,8 @@ Rules:
 * `const` is **not allowed** for varargs — variadic arguments are runtime values
 * Element type must be explicitly specified
 * Only the last parameter may be variadic
+* Inside the function, `val xs: T...` is a `slice<T>`, and `var xs: T...` a `slice<var T>`
+* A slice may be passed in place of the separate arguments, for a number of them known only at run time: `sum(numbers[..])`. It is passed as it is, without a copy
 * Argument sequence is stack-allocated when possible
 * No implicit heap allocation is introduced
 
@@ -1097,11 +1094,11 @@ No virtual dispatch, no vtables, no runtime lookup.
 
 Rules:
 
-* Member functions always win
+* **An extension cannot have the name and parameter types of a member.** Declaring one is a compile-time error, so `x.f()` never has two meanings. With other parameters it is an ordinary overload (`oop.md` §2.1)
+* The same error appears when a new version of a library adds a member that your extension already has. The compiler points at the extension, and you delete or rename it. Letting one side win silently would change what existing calls do
+* If two modules bring in the same extension for one type, a call that fits both is ambiguous. Import one of them under another name (`modules-and-packaging.md` §8.3)
 * No override is possible
 * No polymorphism through extensions
-
-Name collisions are illegal.
 
 ---
 
@@ -1117,8 +1114,8 @@ Name collisions are illegal.
 
 ```bestie
 fun <T> List<T>.head(): T ? {
-    if (this.size > 0) {
-        return this[0]
+    if (this.size() > 0) {
+        return this[0]          // a copy, so T must be copyable here
     }
     return
 }

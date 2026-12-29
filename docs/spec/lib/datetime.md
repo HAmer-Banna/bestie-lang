@@ -30,7 +30,7 @@ Every type in this library has an explicit class kind. The rationale is:
 | `Duration` | `value class` | Same shape and purpose as `Instant` |
 | `Date` | `value class` | Three ints; lightweight; inlined everywhere |
 | `Time` | `value class` | Four ints; same reasoning |
-| `TimeZone` | `data class` | Two small fields; structural equality is meaningful (same zone + offset = same value); immutable, and freely copyable |
+| `TimeZone` | `data class` | Two small numbers; structural equality is meaningful; immutable, and freely copyable |
 | `DateTime` | `data class` | Composite of value types; structural equality correct; immutable |
 | `DateTimeFormatter` | `class` | Stateful (holds parse/format pattern); has identity |
 
@@ -46,6 +46,10 @@ Every type in this library has an explicit class kind. The rationale is:
 value class Instant {
     seconds: int64
     nanos: int
+
+    fun add(other: Duration): Instant
+    fun sub(other: Duration): Instant
+    fun sub(other: Instant): Duration
 }
 ```
 
@@ -58,8 +62,8 @@ Protocols implemented: `impl Equable<Instant>, Comparable<Instant>, Hashable<Ins
 
 ```bestie
 val a: Instant = ...
-val b: Instant = a + Duration.new(60 as Seconds)   // Addable<Duration>
-val d: Duration = b - a                             // see Arithmetic section
+val b: Instant = a + Duration.new(60 as Seconds)   // Addable<Duration>: the result is an Instant
+val d: Duration = b - a                            // the second sub, see §6
 ```
 
 ---
@@ -70,6 +74,8 @@ val d: Duration = b - a                             // see Arithmetic section
 value class Duration {
     seconds: int64
     nanos: int
+
+    const ZERO: Duration = Duration.new(0 as Seconds)
 }
 ```
 
@@ -89,6 +95,7 @@ type Nanos   as int64
 Duration.new(30 as Seconds)
 Duration.new(500 as Millis)
 Duration.new(1_000 as Nanos)
+Duration.ZERO
 ```
 
 A bare `Duration.new(30)` is a compile-time error — `int64` is not one of the unit types, so there is no ambiguity about what `30` means.
@@ -135,17 +142,42 @@ Protocols implemented: `impl Equable<Time>, Comparable<Time>, Hashable<Time>`
 
 ```bestie
 data class DateTime {
-    date: Date        // value class — embedded by value, no own/ref
-    time: Time        // value class — embedded by value, no own/ref
-    zone: TimeZone    // data class — embedded by value, no own/ref
+    date: Date        // the local date
+    time: Time        // the local time
+    zone: TimeZone
+    offset: Duration  // the zone's distance from UTC at this moment
+
+    public init(date: Date, time: Time, zone: TimeZone, change: ClockChange)
+    public init exact(date: Date, time: Time, zone: TimeZone): ! LocalTimeError
+}
+
+errors LocalTimeError {
+    Skipped,          // the clocks went forward over this local time: it never happened
+    Repeated          // the clocks went back: this local time happened twice
+}
+
+enum ClockChange {
+    Before,           // use the offset from before the clock change
+    After             // use the offset from after it
 }
 ```
 
 Time zone is **mandatory**. There is no `DateTime` without an explicit zone.
 
+**Local time is not always one moment.** In Berlin, on the last Sunday of October, 02:30 happens twice, and on the last Sunday of March it does not happen at all. A `DateTime` therefore stores its offset, so it always means exactly one moment, and creating one from a local time says what to do in these two cases:
+
+```bestie
+val alarm   = DateTime.new(date, time, BERLIN, ClockChange.Before)  // always gives a result
+val meeting = try DateTime.exact(date, time, BERLIN)                // fails for a skipped or repeated time
+```
+
+`Before` gives the first of two repeated times, and moves a skipped time forward: 02:30 becomes 03:30. `After` gives the second of two repeated times, and moves a skipped time back, to 01:30. In a zone without clock changes, such as UTC, both forms give the same, and `exact` never fails.
+
+**Order and equality.** `<` compares the moments, whatever the zones. `==` compares all fields, so noon in London and 13:00 in Berlin are the same moment but not equal values, and `compareTo` puts two such values in the order of their zones. To ask whether two values are the same moment, compare their instants: `toInstant(a) == toInstant(b)`.
+
 Protocols implemented: `impl Equable<DateTime>, Comparable<DateTime>, Hashable<DateTime>`
 
-Note: `date`, `time`, and `zone` carry no `own` or `ref` qualifier because all three are value types (value class or data class). They are embedded inline in the `DateTime` layout with no heap allocation.
+Note: `date`, `time`, `zone`, and `offset` carry no `own` or `ref` qualifier because all four are value types (value class or data class). They are embedded inline in the `DateTime` layout with no heap allocation.
 
 ---
 
@@ -155,30 +187,35 @@ Note: `date`, `time`, and `zone` carry no `own` or `ref` qualifier because all t
 
 ```bestie
 data class TimeZone {
-    val zone: uint16     // the zone's number in the time zone database
-    val offset: Duration // base UTC offset — embedded by value, no own/ref
+    private val zone: uint16           // the zone's number in the time zone database; 0 for a fixed offset
+    private val fixedOffset: Duration  // for a fixed offset only
 
-    fun id(): str        // IANA identifier, e.g. "America/New_York" or "UTC"
+    @pure public init utc()
+    @pure public init of(name: str): ! DateTimeParseError   // InvalidZone when there is no such zone
+    @pure public init(offset: Duration)
+
+    fun offsetAt(i: Instant): Duration   // the offset from UTC at that moment
+    fun id(): own str                    // "Europe/Berlin", "UTC", or "+05:30"
 }
+```
+
+```bestie
+const BERLIN = TimeZone.of("Europe/Berlin")      // a wrong name is a compile-time error
+
+TimeZone.utc()                                   // UTC
+TimeZone.new(Duration.new(19_800 as Seconds))    // always UTC+5:30
 ```
 
 Rules:
 
-* No implicit local zone
-* UTC must be explicit: `TimeZone.utc()` or a zero-offset `TimeZone.new(...)`
-* Platform-specific zones (with DST rules) are loaded via `bestie.api.os` and wrapped in a `TimeZone`
-* Structural equality: two `TimeZone` values with the same `zone` and `offset` are equal
-* **A `TimeZone` holds no text.** It keeps a number, and `id()` returns a view of the name in the time zone database, which is never freed while the program runs. This keeps `TimeZone` and `DateTime` small and copyable; an `own str` field would make both move-only (`core/memory.md` §4.4)
-* `offset` is a `Duration` (value class — embedded inline)
+* No implicit local zone. `timeZoneName()` in `bestie.api.os` (§8) gives the name that the machine is set to
+* **A named zone has rules, not one offset.** Berlin is one hour ahead of UTC in winter and two in summer. So a `TimeZone` has no `offset` field to read: ask `offsetAt(instant)`, which looks up the rules.
+* **The rules are part of the library.** `bestie.lib.datetime` carries the IANA time zone database as constant data, and only a program that uses named zones contains it. The same program therefore gives the same answer on every machine. When a country changes its rules, update the library and rebuild.
+* A `TimeZone` holds no text, only a number, so it and `DateTime` stay small and copyable. An `own str` field would make both move-only (`core/memory.md` §4.4). `id()` builds text for a fixed offset; the name of a named zone is constant text, so nothing is allocated for it (`core/types.md` §3)
+* Structural equality: two values are equal when they name the same zone or have the same fixed offset
+* Which zone the machine is set to is a question for the OS, and the answer is a name to pass to `of`
 
-Construction:
-
-```bestie
-TimeZone.utc()                                 // UTC — a zero-offset zone
-TimeZone.new(Duration.new(19_800 as Seconds))  // fixed offset, e.g. UTC+5:30
-```
-
-`utc` is a named constructor (`core/oop.md` §11.12). It builds the same value as a zero offset does, and says so.
+`utc` and `of` are named constructors (`core/oop.md` §11.12).
 
 ---
 
@@ -195,33 +232,38 @@ Rules:
 
 * Conversions are explicit and loss-aware
 * No implicit time zone injection
-* `fromInstant` always requires an explicit zone
+* `fromInstant` always requires an explicit zone, and takes the offset that the zone has at that instant. It always has a result, because an instant is one moment
+* `toInstant` subtracts the stored offset. It looks nothing up and cannot fail
 
 ---
 
 ## 6. Arithmetic
 
-Arithmetic is provided as **free functions** and via **protocol operator overloads** on the value types.
+Arithmetic on moments and lengths of time is written with **operators**. The calendar has its own functions, because a day is not always 24 hours.
+
+| Expression | Result |
+| ---------- | ------ |
+| `instant + duration`, `instant - duration` | `Instant` |
+| `instant - instant` | `Duration`, which may be negative |
+| `duration + duration`, `duration - duration`, `-duration` | `Duration` |
 
 ```bestie
-// Free functions
-fun add(i: Instant, d: Duration): Instant
-fun diff(a: Instant, b: Instant): Duration
-fun addDate(d: Date, days: int): Date
-fun addTime(t: Time, d: Duration): Time
+val deadline = now + Duration.new(30 as Seconds)
+val left     = deadline - now
+```
 
-// Equivalent operator forms (via Addable/Subtractable impls)
-val later: Instant = instant + duration     // Instant.add(Duration)
-val elapsed: Duration = t2 - t1            // diff(t2, t1)
+`Instant` implements `Addable<Duration>` and `Subtractable<Duration>`. The third form, `instant - instant`, is a second `sub` method (`utils.md` §6.1).
+
+```bestie
+fun addDays(d: Date, days: int): Date
+fun addMonths(d: Date, months: int): Date        // 31 January + 1 month is the last day of February
+fun addTime(t: Time, d: Duration): Time          // wraps around midnight
 ```
 
 Rules:
 
-* Calendar math is explicit — no hidden DST adjustments
-* `diff` always returns a `Duration` (may be negative)
-* Overflow in `Date`/`Time` arithmetic is a panic
-
-**Class vs function:** All arithmetic operations are free functions or protocol impls on value types. No arithmetic belongs to a class because no state is required. `DateTimeFormatter` is the only class in this library; it exists because formatting requires a stateful pattern.
+* **There is no `+` on a `DateTime`**, because it could mean two things on the day of a clock change. "24 hours later" is `fromInstant(toInstant(dt) + d, dt.zone)`. "The same time tomorrow" is `DateTime.new(addDays(dt.date, 1), dt.time, dt.zone, ClockChange.Before)`.
+* Overflow in `Instant`, `Duration`, and `Date` arithmetic is a panic
 
 ---
 
@@ -240,7 +282,7 @@ class DateTimeFormatter {
     @pure public init ofPattern(own pattern: str): ! DateTimeParseError
 
     fun format(dt: DateTime): own str
-    fun parseDateTime(text: str, zone: TimeZone): DateTime ! DateTimeParseError
+    fun parseDateTime(text: str, zone: TimeZone): DateTime ! (DateTimeParseError | LocalTimeError)
 }
 ```
 
@@ -263,6 +305,8 @@ val own fmt = try DateTimeFormatter.ofPattern(config.dateFormat.toStr())  // kno
 val own text = fmt.format(dt)
 val parsed = fmt.parseDateTime(text, zone) catch |err| { ... }
 ```
+
+Text that contains an offset, as ISO 8601 text usually does, means one moment, and `zone` only says how to show it. Text without one is a local time in `zone`, read as `DateTime.exact` reads it: a skipped or repeated time is an error.
 
 ---
 

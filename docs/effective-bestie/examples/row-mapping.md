@@ -17,7 +17,7 @@ data class User {
 }
 ```
 
-A nullable column is a `T ?` field. SQL `NULL` is absence in `bestie.api.db` (§5.2 there), so nothing else is needed. The text is `own`, because a `User` outlives the row it was read from; that makes `User` move-only (`core/memory.md` §4.4).
+A nullable column is a `T ?` field. SQL `NULL` is absence in `bestie.api.db` (§5.2 there), so nothing else is needed. The text is `own`, because a `User` outlives the row it was read from, which is only a view; that makes `User` move-only (`core/memory.md` §4.4).
 
 ## 2. What Is Generated
 
@@ -28,10 +28,10 @@ The `@Table` processor (`core/metaprogramming.md` §3) emits plain functions bes
 
 const USER_COLUMNS = "id, email, full_name"
 
-fun userFromRow(row: ptr<Row>): own User ! DbError {
+fun userFromRow(row: Row): own User ! DbError {
     // strColumn copies the text out of the row and returns an own str
     return User.new(
-        id:    try int64Column(row, "id"),
+        id:    try row.getInt("id"),
         email: try strColumn(row, "email"),
         name:  try optionalStrColumn(row, "full_name")
     )
@@ -49,9 +49,8 @@ fun findUserById(conn: ptr<DbConnection>, id: int64): own User ? ! DbError { …
 
 ```bestie
 fun activeUsers(conn: ptr<DbConnection>): own List<own User> ! DbError {
-    val noArgs : array<DbValue>[0]
     val own cur = try conn.val.execute(
-        "SELECT ${USER_COLUMNS} FROM users WHERE active", noArgs[..])
+        "SELECT ${USER_COLUMNS} FROM users WHERE active")
     defer cur.close()
 
     val own users = List<own User>.new()
@@ -64,8 +63,7 @@ fun activeUsers(conn: ptr<DbConnection>): own List<own User> ! DbError {
 
 fun readUsers(cur: ptr<DbCursor>, users: ptr<List<own User>>): void ! DbError {
     try for (row in cur.val) {
-        defer row.freeDeep()
-        users.val.add(try userFromRow(row.address()))
+        users.val.add(try userFromRow(row))
     }
 }
 ```

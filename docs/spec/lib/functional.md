@@ -44,8 +44,8 @@ All three take their source as a generic parameter constrained by `Iterable<T>`,
 They take their callable the same way — as a generic parameter constrained by a function shape (`core/fp.md` §6.5):
 
 ```bestie
-fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): List<R>
-fun <C impl Iterable<T>, T, P impl fn(T) -> bool> filter(xs: C, p: P): List<T>
+fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): own List<R>
+fun <C impl Iterable<T>, T, P impl fn(T) -> bool> filter(xs: C, p: P): own List<T>
 fun <C impl Iterable<T>, T, R, F impl fn(R, T) -> R> fold(xs: C, initial: R, op: F): R
 ```
 
@@ -53,12 +53,22 @@ The source is passed as a slice, `map(xs[..], f)`, or by address when it is not 
 
 `map` and `filter` return an array-backed `List<R>` — a new, owned collection the caller must discharge. They are monomorphized per collection type **and per callable**, so the lambda is a direct call inlined into the loop: `map(xs[..], x => x * 2)` compiles to the loop a C programmer would write. Lambda parameter types come from the signature (`core/fp.md` §7.2).
 
+**Collections of objects work the same way.** A `List<own User>` is an `Iterable<ptr<User>>` (`utils.md` §2.4), so the lambda receives a pointer. No user is copied, and the list stays the owner of all of them:
+
+```bestie
+val own emails = map(users.address(), u => u.val.email.toStr())        // List<own str>
+val own active = filter(users.address(), u => u.val.active)            // List<ptr<User>>
+val total      = fold(users.address(), 0, (sum, u) => sum + u.val.points)
+```
+
+`filter` on objects gives a list of **pointers** to the users that match. They are valid as long as `users` holds those objects. `filter` on a `List<own str>` would give a list of views, which a collection cannot hold, so it is a compile-time error; copy the text in a chain: `names.asSequence().filter(…).map(n => n.toStr()).toList()`.
+
 ### map
 
 Transforms each element of a collection into a new value.
 
 ```bestie
-val xs = List<int>.new(1, 2, 3);
+val own xs = List<int>.new(1, 2, 3);
 val own ys = map(xs[..], x => x * 2)
 ```
 
@@ -73,7 +83,7 @@ val own ys = map(xs[..], x => x * 2)
 Selects elements that satisfy a predicate.
 
 ```bestie
-val xs = List<int>.new(1, 2, 3, 4);
+val own xs = List<int>.new(1, 2, 3, 4);
 val own ys = filter(xs[..], x => x % 2 == 0)
 ```
 
@@ -187,14 +197,14 @@ Core's callables are free: a function pointer, a generic callable, a view (`core
 import bestie.lib.functional.Closure
 
 class Closure<S> impl S {                         // S is a function type: Closure<fn(Event) -> void>
-    fun <F impl S> new(own f: F): own Closure<S>  // allocates; moves the callable into the block
+    public init <F impl S>(own f: F)              // allocates; moves the callable into the block
     fun freeDeep(): void                          // discharges the captures, then frees the block
 }
 ```
 
 ```bestie
 class EventBus {
-    val own handlers: List<Closure<fn(Event) -> void>>
+    val own handlers: List<own Closure<fn(Event) -> void>>
 
     fun subscribe(own h: Closure<fn(Event) -> void>) { this.handlers.add(move h) }
     fun publish(e: Event) {
@@ -203,7 +213,7 @@ class EventBus {
 }
 
 val own log = try open(path, OpenMode.Append)
-bus.subscribe(Closure<fn(Event) -> void>.new([move log](e) => log.writeLine(e.name)))
+bus.subscribe(Closure<fn(Event) -> void>.new([move log](e) => { log.writeLine(e.name) catch |x| { } }))
 bus.subscribe(Closure<fn(Event) -> void>.new(e => metrics.count(e.kind)))
 ```
 
@@ -239,7 +249,7 @@ A `Sequence<T>` describes values without storing them. Each value is computed wh
 ```bestie
 import bestie.lib.functional
 
-val powers = iterate(1, x => x * 2)            // 1, 2, 4, 8, … without end
+val own powers = iterate(1, x => x * 2)            // 1, 2, 4, 8, … without end
     .filter(x => x % 3 == 1)                   // 1, 4, 16, …
     .take(10)                                  // nothing has run yet
     .toList()                                  // runs, and allocates the one list
@@ -276,7 +286,7 @@ val fibonacci = generate([var a = 0, var b = 1](): int ? => {
     return next
 })
 
-val firstTen = fibonacci.take(10).toList()     // {0, 1, 1, 2, 3, 5, 8, 13, 21, 34}
+val own firstTen = fibonacci.take(10).toList()     // {0, 1, 1, 2, 3, 5, 8, 13, 21, 34}
 ```
 
 ### Operators

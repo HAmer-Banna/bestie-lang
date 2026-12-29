@@ -149,6 +149,7 @@ Provides **high-level utilities** without system dependency.
 - `format` — formatting and templates
 - `strings` — parsing, search, split, trim, case conversion
 - `regex` — linear-time regular expressions, compiled at compile time when constant
+- `cli` — command-line arguments and help text
 - `test` — `@Test` functions and assertions, run by `bestie test`
 - `concurrency` — fibers, channels, atomics, locks, task groups, fork/join worker pools, streams (built on core `thread`)
 - `utils` — `Iterator`/`Iterable`, `Equable`/`Comparable`/`Hashable`, the operator protocols, `StringBuilder`, copy helpers
@@ -181,14 +182,14 @@ Provides **system-level and external interaction**.
 
 ### APIs
 
-- `cli` — command-line
-- `db` — database access
-- `http` — HTTP primitives
-- `io` — filesystem & streams
-- `network` — sockets & protocols
+- `io` — console, streams, text, buffering
+- `fs` — files, directories, paths, file mapping
+- `network` — addresses, name resolution, TCP, UDP
+- `http` — HTTP/1.1 and HTTP/2 over any stream
+- `db` — protocols that database drivers implement
 - `ipc` — pipes, local sockets, shared memory, semaphores
-- `os` — operating system
-- `ext.memory` — memory inspection
+- `os` — processes, signals, clocks, environment, entropy
+- `memory` — device registers (MMIO), volatile access, device barriers
 - `foreign` — FFI / native interop
 
 ### Properties

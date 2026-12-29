@@ -34,7 +34,7 @@ It is **not** an RPC framework, **not** a message broker, and **not** a serializ
 * RPC, service discovery, or brokers
 * Desktop buses and object systems — D-Bus, COM, XPC, Binder
 * System V IPC (`shmget`, `semget`, `msgget`) — superseded on every target by the mechanisms here
-* Memory-mapped files
+* Memory-mapped files (see `bestie.api.fs` §9.1)
 * Anything a portable target cannot honor with the same meaning — those live in platform extensions (§13)
 
 ---
@@ -67,7 +67,6 @@ No re-exports. `HandleToken` is defined in `bestie.api.os` (§5.1 there), becaus
 | ---- | ---- | --- |
 | `PipeReader` | `class` | Owns the read end of a pipe. Identity matters: closing *this* end is what delivers end-of-stream to the writer's peer. |
 | `PipeWriter` | `class` | Owns the write end. Same. |
-| `Pipe` | `class` | Owns both ends until they are moved out, the way `Process` owns its stdio streams. |
 | `LocalSocket` | `class` | A connected local socket — a live descriptor with identity. |
 | `LocalListener` | `class` | Owns a bound, listening descriptor. |
 | `SharedMemory` | `class` | Owns a mapping and the handle behind it. Must not be aliased within the process, and `own` enforces that. |
@@ -77,7 +76,7 @@ No re-exports. `HandleToken` is defined in `bestie.api.os` (§5.1 there), becaus
 | `Access` | `enum` | A closed set: read-only or read-write mapping. |
 | `LocalOptions` | `value class` | A settings bundle. Copied by value. |
 
-Every class here owns an OS handle, so every one is an `own` value with an explicit `close()` (`core/memory.md` §7), and none is copyable — a copied handle is a double close.
+Every class here owns an OS handle, so every one is an `own` value that `close()` consumes (`io.md` §7.2), and none is copyable — a copied handle is a double close.
 
 ---
 
@@ -130,24 +129,24 @@ import bestie.api.io.Writer
 class PipeReader impl Reader {
     fun read(dst: slice<var byte>): int ! ReadError
     fun token(): HandleToken
-    fun close(): void
+    fun close(own this): void
 }
 
 class PipeWriter impl Writer {
     fun write(src: slice<byte>): int ! WriteError
     fun flush(): void ! WriteError
     fun token(): HandleToken
-    fun close(): void
+    fun close(own this): void
 }
 
-class Pipe {
-    val own reader: PipeReader ?
-    val own writer: PipeWriter ?
-    fun free(): void
-}
-
-fun pipe(): own Pipe ! IpcError
+fun pipe(): (own PipeReader, own PipeWriter) ! IpcError
 fun atomicWriteLimit(): int
+```
+
+```bestie
+val (own reader, own writer) = try pipe()
+defer reader.close()
+defer writer.close()
 ```
 
 Rules:
@@ -175,13 +174,13 @@ class LocalSocket impl Reader, Writer {
     fun setOptions(opts: LocalOptions): void ! IpcError
     fun shutdown(how: Shutdown): void ! IpcError
     fun token(): HandleToken
-    fun close(): void
+    fun close(own this): void
 }
 
 class LocalListener {
     fun accept(): own LocalSocket ! IpcError
     fun path(): Path
-    fun close(): void
+    fun close(own this): void
 }
 
 value class LocalOptions {
@@ -244,14 +243,14 @@ class SharedMemory {
     fun size(): uint
     fun name(): IpcName ?                              // absent for anonymous memory
 
-    fun at<T>(offset: uint): ptr<const T> ! IpcError
-    fun atMut<T>(offset: uint): ptr<T> ! IpcError
+    fun <T> at(offset: uint): ptr<const T> ! IpcError
+    fun <T> atMut(offset: uint): ptr<T> ! IpcError
 
     fun read(offset: uint, dst: slice<var byte>): void ! IpcError
     fun write(offset: uint, src: slice<byte>): void ! IpcError
 
     fun token(): HandleToken
-    fun close(): void
+    fun close(own this): void
 }
 
 fun createShared(name: ptr<const IpcName>, size: uint, audience: Audience): own SharedMemory ! IpcError
@@ -356,7 +355,7 @@ class Semaphore {
     fun wait(timeout: Duration): void ! IpcError
     fun tryWait(): bool ! IpcError        // false when the count is zero
     fun post(): void ! IpcError
-    fun close(): void
+    fun close(own this): void
 }
 
 fun createSemaphore(name: ptr<const IpcName>, initial: uint32, audience: Audience): own Semaphore ! IpcError
@@ -410,12 +409,12 @@ import bestie.api.io.TextReader
 import bestie.api.io.Encoding
 
 fun runWorker(job: str): own str ! (IpcError | OsError | ReadError) {
-    val own p = try pipe()
-    defer p.free()
-    val own rd = move p.reader ?: return IpcError.Closed
-    val own wr = move p.writer ?: return IpcError.Closed
+    val (own rd, own wr) = try pipe()
+    val own text = TextReader.new(move rd, Encoding.Utf8)
+    defer text.close()
+    errdefer wr.close()                 // for a failure before the close below
 
-    var passed = List<HandleToken>.new()
+    var own passed = List<HandleToken>.new()
     passed.add(wr.token())
 
     val own opts = SpawnOptions.new(
@@ -430,13 +429,14 @@ fun runWorker(job: str): own str ! (IpcError | OsError | ReadError) {
     val args : array<str>[] = {job, token}
 
     val own proc = try spawn("/usr/libexec/worker", args[..], opts.address())
-    defer proc.free()
+    errdefer proc.detach()
     wr.close()                          // only the child holds the write end now
 
-    val own text = TextReader.new(move rd, Encoding.Utf8)
-    defer text.close()
     val own report = try text.readAll() // ends when the child exits or closes its end
-    proc.wait() catch |e| { report.free(); return e }
+    errdefer report.free()
+
+    val status = try proc.wait()
+    if (not status.success()) { return OsError.ChildFailed }
     return move report
 }
 ```
@@ -460,9 +460,10 @@ errors IpcError {
     Misaligned,         // offset does not satisfy alignOf(T)
     OutOfRange,         // offset + sizeOf(T) exceeds the mapping
     TimedOut,
-    Interrupted,
+    Interrupted,        // interrupt() was called on the waiting thread
+    Cancelled,          // the waiting fiber was cancelled (lib/concurrency.md §3.6)
     ResourceExhausted,  // out of descriptors, memory, or semaphore count
-    Closed,             // operation on a closed handle, or a pipe end already moved out
+    Closed,             // the other side has gone
     Unsupported         // the target cannot honor this operation as specified
 }
 ```
@@ -471,7 +472,7 @@ Byte-channel failures reuse `ReadError` / `WriteError` from `bestie.api.io`, so 
 
 Rules:
 
-* No exceptions, no implicit retries. `Interrupted` is returned; retrying is the caller's policy.
+* No exceptions, no implicit retries. A signal never ends a call (`io.md` §9).
 * Peer exit is **not** an error on a read: it is end of stream. It is `WriteError.Closed` on a write, never a signal.
 
 ---

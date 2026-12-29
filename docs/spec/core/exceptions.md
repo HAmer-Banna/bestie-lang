@@ -97,6 +97,7 @@ val n = parse("123") catch |e| switch (e) {
 ```
 
 * `catch` handles only `!` error returns
+* **Write `try` or `catch`, never both on one call.** `try` sends the error to the caller; `catch` handles it here. `try f() catch …` would leave `catch` nothing to handle, so it is a compile-time error (`lang.md` §15.2)
 * `catch` produces the fallback value inline
 * Recovery remains explicit and local to the expression
 * No allocation, no unwinding
@@ -146,7 +147,9 @@ A named error set can be declared as the union of existing sets:
 errors FileError = ParseError | IoError
 ```
 
-`FileError` is a new flat error set whose variants are the union of all variants from `ParseError` and `IoError`. At runtime it is an integer tag — same representation as any other error set, just with more variants. The discriminant size follows the compact representation rules (§6.3 of `lang.md`).
+`FileError` is a new flat error set whose variants are the union of all variants from `ParseError` and `IoError`. At runtime it is an integer tag — same representation as any other error set, just with more variants (§3.6).
+
+**A variant keeps the name of the set that declared it.** In a `FileError`, the variant is still `ParseError.InvalidFormat`, never `FileError.InvalidFormat`. Two sets may therefore use the same word: `ParseError.Overflow` and `MathError.Overflow` are two different errors, also inside a union of both.
 
 Named unions can chain:
 
@@ -172,13 +175,14 @@ Anonymous unions follow the same rules as named ones — flat, compact, exhausti
 
 ### 3.3 Subset Propagation — `try` Across Error Types
 
-`try` works across error set boundaries when the callee's error type is a **subset** of the caller's error type. The compiler verifies this statically. No explicit conversion, no runtime cost — the error tag value is valid in the superset unchanged.
+`try` works across error set boundaries when the callee's error type is a **subset** of the caller's error type. The compiler verifies this statically. No explicit conversion, no runtime cost: an error has the same number in every set (§3.6), so the tag is passed on unchanged.
 
 ```bestie
 errors FileError = ParseError | IoError
 
 fun loadConfig(path: str): Config ! FileError {
-    val raw = try readFile(path)      // readFile returns ! IoError  — IoError ⊆ FileError ✅
+    val own raw = try readFile(path)  // readFile returns ! IoError  — IoError ⊆ FileError ✅
+    defer raw.free()                  // the text is needed only here, also when parse fails
     val cfg = try parse(raw)          // parse returns ! ParseError — ParseError ⊆ FileError ✅
     return cfg
 }
@@ -199,10 +203,10 @@ errors AppError { ConfigBad, NetworkDown, AuthFailed }
 
 fun start(): void ! AppError {
     // IoError is not a subset of AppError — must map
-    val cfg = try loadConfig("app.toml") catch |e| return AppError.ConfigBad
+    val cfg = loadConfig("app.toml") catch |e| return AppError.ConfigBad
 
     // NetworkError is not a subset of AppError — map per variant
-    try connect() catch |e| switch (e) {
+    connect() catch |e| switch (e) {
         case NetworkError.Timeout    => return AppError.NetworkDown
         case NetworkError.Refused    => return AppError.NetworkDown
         case NetworkError.AuthFailed => return AppError.AuthFailed
@@ -221,7 +225,8 @@ A function declared with bare `!` (no named set) has its error type **inferred b
 ```bestie
 fun run(): void ! {
     val n = try parse("123")      // contributes ParseError
-    val f = try readFile("x.txt") // contributes IoError
+    val own f = try readFile("x.txt") // contributes IoError
+    defer f.free()
     // inferred return type: void ! (ParseError | IoError)
 }
 ```
@@ -241,14 +246,25 @@ A function returning `T ! E` uses a **register pair** on all targets:
 | Return register(s) | The `T` value | Undefined |
 | Error register | `0` (no error) | Error tag (non-zero) |
 
-On x86_64: `rax`/`xmm0` carries `T`, `rdx` carries the error tag.
-On ARM64: `x0`/`v0` carries `T`, `x1` carries the error tag.
+**The error register is the first integer return register that the value does not use.** Functions called only from Bestie use Bestie's own convention, which has more return registers than C's, so the value and the error always have room side by side:
 
-The error tag is a compact integer — its size follows §6.3 (minimum discriminant size). A 3-variant error set uses a `uint8` tag; the upper bytes of the error register are zero-extended.
+| Value | x86-64: value · error | ARM64: value · error |
+| ----- | --------------------- | -------------------- |
+| `void` | none · `rax` | none · `x0` |
+| One word: `int`, `ptr<T>`, an object | `rax` · `rdx` | `x0` · `x1` |
+| Two words: `str`, `slice<T>`, `int128` | `rax`, `rdx` · `rcx` | `x0`, `x1` · `x2` |
+| A float | `xmm0` · `rax` | `v0` · `x0` |
+| Too large for registers | the caller's result slot · `rax` | the caller's result slot · `x0` |
 
-For types `T` too large to fit in return registers, the caller passes a pointer to a result slot and the callee writes either `T` or the error tag into it via a discriminant flag at the slot's start.
+In the last row the caller passes the address of a result slot, and the callee writes only a successful `T` into it.
 
-**Zero overhead on the success path:** checking `rdx == 0` is a single comparison the branch predictor learns immediately. No allocation, no stack walk, no heap touch.
+**Every error has one number in the whole program.** The compiler knows all error sets, because Bestie compiles whole programs, and gives each declared variant its own `uint16`. `0` means no error. That is why an error can move into a larger set with no conversion (§3.3): `ParseError.Overflow` has the same number in `ParseError`, in `FileError`, and in an inferred union.
+
+* An error set is therefore two bytes wherever it is stored, however few variants it has. This is the one exception to the smallest-tag rule of `lang.md` §6.3, and it costs nothing in a register.
+* The numbers may change with every build. Do not store or send them: write an `enum … as T` with fixed values for that.
+* More than 65,535 error variants in one program is a compile-time error.
+
+**Zero overhead on the success path:** checking the error register against zero is a single comparison the branch predictor learns immediately. No allocation, no stack walk, no heap touch.
 
 ---
 
@@ -260,7 +276,8 @@ A panic represents a **violated invariant**. The program cannot recover meaningf
 
 ### 4.1 Sources of Panics
 
-* Division by zero
+* Integer division or remainder by zero, and a shift by a negative count or by the full width or more (`lang.md` §22.4)
+* Signed integer overflow, in `debug` and `safe` builds (`lang.md` §22.2)
 * Stack overflow
 * Memory allocation failure (when allocation is not fallible)
 * Out-of-bounds index access (when not statically provable safe)
@@ -331,13 +348,25 @@ Assertions are active in `debug` and `safe` builds, elided in `release`.
 
 `defer` replaces `finally` — and works for all scope exits, not just error paths.
 
-See `lang.md` §23 for the full `defer` specification.
+See `lang.md` §23 for the full specification of `defer` and `errdefer`.
 
 ```bestie
 fun readConfig(path: str): own str ! IoError {
-    val f = try file.open(path)
+    val own f = try openFile(path)
     defer f.close()              // runs on every exit path
     return try f.readAll()
+}
+```
+
+**`errdefer` runs only when the scope is left with an error.** Use it for an object that is built here and handed on: on success the caller gets it, and on failure it is freed (`lang.md` §23.5):
+
+```bestie
+fun connect(cfg: ptr<const Config>): own Session ! NetError {
+    val own s = Session.new(cfg)
+    errdefer s.freeDeep()        // only if one of the next two lines fails
+    try s.handshake()
+    try s.login()
+    return s
 }
 ```
 
@@ -363,7 +392,7 @@ See `absence.md` and `types.md` §8.4.
 
 1. `!` error sets are **closed** — only declared variants are valid.
 2. `try` requires the enclosing function to also declare `!`.
-3. Unhandled `!` errors are **compile-time errors**.
+3. Unhandled `!` errors are **compile-time errors**. The one place an error may leave the program is `main`, which prints its name and ends with exit code `1` (`lang.md` §11.2).
 4. Error set exhaustiveness in `switch` is **compile-time enforced**.
 5. Panics are **not catchable** — no mechanism exists to intercept them.
 6. `assert()` conditions are **compile-time evaluated when possible**.
@@ -388,6 +417,6 @@ See `absence.md` and `types.md` §8.4.
 
 * `!` handles all recoverable failures — explicit, typed, zero-cost, compile-time checked.
 * Panics handle all invariant violations — uncatchable, terminate.
-* `defer` handles all cleanup — works on every exit path.
+* `defer` handles cleanup on every exit path, and `errdefer` on failure only.
 
 Nothing is hidden. Nothing propagates silently. Nothing allocates unexpectedly.

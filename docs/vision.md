@@ -175,7 +175,7 @@ Territory two lives or dies on backend productivity.
 | # | Gap | Why |
 | - | --- | --- |
 | E1 | **Scalable I/O under fibers** — specify the scheduler's poller on io_uring, epoll, kqueue, and IOCP | Hundreds of thousands of connections per process |
-| E2 | **Official TLS project** (`bestie/tls`) | Every backend speaks TLS; `http.md` defers it today |
+| E2 | **Official TLS project** (`bestie/tls`) | Every backend speaks TLS. It takes a stream and gives back a stream, which is all that `http.md` §10 needs |
 | E3 | **Observability** — structured logging, metrics, tracing (lib API that web frameworks can plug into) | Production services need them on day one |
 | E4 | **Fault containment for services** — guidance and support for supervisor processes, since a panic ends the process | One bad request must not take down a gateway; `ipc` provides the channel |
 | E5 | **Zero-copy serialization** in `bestie.lib.format` | Message-heavy systems (trading, ad-tech) |
@@ -191,7 +191,7 @@ Bestie enters the operating-system world, and existing C++ codebases, gradually.
 | # | Gap | Why |
 | - | --- | --- |
 | C1 | **`bestie bind`** — generate `foreign` declarations and `@repr(C)` types from C headers. Run explicitly, output committed, never at build time | Hand-writing bindings for a large C API does not scale |
-| C2 | **C variadic calls** (`printf`-style) and C enums, unions, and macro constants in bindings | Common in real C headers |
+| C2 | C enums, unions, and macro constants in generated bindings (variadic calls are in `foreign.md` §4.1) | Common in real C headers |
 | C3 | **C++ sources in `native.compile`**, and generated `extern "C"` shims for C++ classes, plus a generated `.hpp` with RAII wrappers for Bestie exports | Incremental adoption inside C++ codebases |
 | C4 | **Mixed-language debugging** — DWARF/PDB that debuggers follow across the boundary | Adoption depends on tooling |
 | C5 | **Allocator boundary rules** — who frees memory that crosses, stated once | Bestie's sized allocator cannot free `malloc` memory, and vice versa |

@@ -20,7 +20,7 @@ value class TickerIterator impl StreamIterator<int, never> {
     var count: int
 
     fun next(): int ? {                    // T ? ! never is T ?
-        sleep(this.period)
+        sleep(this.period) catch |e| { return }      // cancelled: the stream ends
         this.count += 1
         return this.count
     }
@@ -120,7 +120,7 @@ fun <S impl Stream<T, E>, T, E, O impl fn() -> S, F impl fn(T) -> void> forEachW
         forEach(open(), each) catch |e| {
             left -= 1
             if (left <= 0) { return e }
-            sleep(pause)
+            sleep(pause) catch |c| { return e }      // cancelled: give up with the last error
             continue
         }
         return

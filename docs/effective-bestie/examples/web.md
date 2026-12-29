@@ -150,12 +150,12 @@ The router is a compile-time table: route lookup is a match over path segments w
 ## 5. Middleware
 
 ```bestie
-protocol Middleware {
-    fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response
+abstract class Middleware {
+    abstract fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response
 }
 
-class RequestLog impl Middleware {
-    fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response {
+class RequestLog ext Middleware {
+    override fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response {
         val start = monotonic()
         val own res = next.call(req)
         log("${req.val.method} ${req.val.path} ${res.status} ${monotonic() - start}")
@@ -164,22 +164,23 @@ class RequestLog impl Middleware {
 }
 ```
 
+* `app.use` takes ownership and keeps the middleware in one list. The list holds different types, so `Middleware` is an abstract class (`core/memory.md` §10.1.4).
 * Middleware runs in the order it is registered with `app.use`, around every route.
 * `RouteInfo` carries the route's constant metadata — `auth` and `roles` from `@Auth` and `@Roles` — so an authorization middleware reads policy without any lookup.
-* `web` ships `Cors`, `RequestLog`, `Compress`, and `BearerAuth`. Anything else is a class implementing `Middleware`.
+* `web` ships `Cors`, `RequestLog`, `Compress`, and `BearerAuth`. Anything else is a class that extends `Middleware`.
 
 ## 6. Execution Model
 
 `app.listen` runs the loop of `bestie.api.http` §8.1:
 
-1. Accept a request.
-2. Move it into a **new fiber** (`lib/concurrency.md`). The fiber owns it from here.
+1. Accept a connection and move it into a **new fiber** (`lib/concurrency.md`). A client that misbehaves ends only its own connection.
+2. In that fiber, take each request from the connection. On HTTP/2, each request gets a fiber of its own.
 3. Run the middleware chain, then the matched handler.
 4. Respond, consuming the request.
 
 Controllers are shared by every request, through the `ptr` given to `app.mount`. A controller's mutable state is therefore shared between fibers and must use `bestie.lib.concurrency` types (atomics, locks, channels). The controller must outlive `app.listen`, which it does when both are owned by `main`.
 
-`AppOptions` sets the connection limit, the request size limit, timeouts, and graceful shutdown on `SIGTERM`, which can also shut down a `example/schedule` scheduler (`schedule.md` §6).
+`AppOptions` sets the connection limit, the `HttpLimits` of `bestie.api.http` (§8.4), timeouts, and graceful shutdown on `SIGTERM`, for which it waits with `signals` (`api/os.md` §7.2). It can also shut down a `example/schedule` scheduler (`schedule.md` §6).
 
 ## 7. Without Annotations
 

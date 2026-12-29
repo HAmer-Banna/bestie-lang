@@ -71,8 +71,23 @@ protocol Parser<T> {
 
 ```bestie
 protocol Serializer<T> {
-    fun serialize(value: ptr<const T>): own str
+    fun serializeInto(value: ptr<const T>, out: ptr<StringBuilder>)
+
+    fun serialize(value: ptr<const T>): own str {        // built on the one above
+        val own sb = StringBuilder.new()
+        defer sb.free()
+        serializeInto(value, sb.address())
+        return sb.toStr()
+    }
 }
+```
+
+A codec writes one method, `serializeInto`, which appends to a builder. `serialize` comes with it. A server that writes many answers keeps one `StringBuilder`, clears it, and writes into it again, so it allocates nothing per answer:
+
+```bestie
+out.clear()                                       // out: StringBuilder
+json.serializeInto(order.address(), out.address())
+send(out.view())                                  // `view` copies nothing (utils.md §1)
 ```
 
 All formats use `impl` with these protocols.
@@ -80,7 +95,8 @@ All formats use `impl` with these protocols.
 The **unified part** of `bestie.lib.format` is the codec interface:
 
 * `parse<T>(input)`
-* `serialize(value.address())` — it only reads the value
+* `serialize(value.address())` and `serializeInto(value.address(), out)` — they only read the value
+* `explain<T>(input)` — says where the input is wrong (§10.1)
 * shared error handling
 * shared explicitness rules
 
@@ -124,8 +140,11 @@ Rules:
 ```bestie
 import bestie.lib.format.xml
 
-val doc = try xml.parse<Document>(input)
+val own doc = try xml.parse<Document>(input)
+defer doc.freeDeep()
+
 val own output = xml.serialize(doc.address())
+defer output.free()
 ```
 
 Rules:
@@ -142,8 +161,11 @@ Rules:
 ```bestie
 import bestie.lib.format.csv
 
-val rows = try csv.parse<List<Row>>(input)
+val own rows = try csv.parse<List<Row>>(input)
+defer rows.freeDeep()
+
 val own text = csv.serialize(rows.address())
+defer text.free()
 ```
 
 Rules:
@@ -204,8 +226,8 @@ Users may define custom serializers/parsers:
 
 ```bestie
 class UserJson impl Serializer<User>, Parser<User> {
-    fun serialize(u: ptr<const User>): own str = ...
-    fun parse(s: str): own User ! ParseError = ...
+    fun serializeInto(value: ptr<const User>, out: ptr<StringBuilder>) { ... }
+    fun parse(input: str): User ! ParseError { ... }
 }
 ```
 
@@ -236,14 +258,37 @@ All parsing errors are:
 * Explicit
 * Non-exceptional
 
+They are the variants of `ParseError`, which `bestie.lib.strings` declares (`strings.md` §10): `SyntaxError`, `MissingField`, `InvalidType`, and `Overflow`.
+
+### 10.1 Where the Mistake Is — `explain`
+
+An error is only a number (`core/exceptions.md`), so `parse` cannot return a line number with it. For a file that a person wrote, ask for the explanation after a failure:
+
 ```bestie
-errors ParseError {
-    SyntaxError,
-    MissingField,
-    InvalidType,
-    Overflow
+fun <T> explain(input: str): ParseProblem ?     // in each codec; absent when the input is correct
+
+value class ParseProblem {
+    error: ParseError
+    byteOffset: int
+    line: int                                   // from 1
+    column: int                                 // from 1, in characters
+
+    fun message(): own str                      // "line 12, column 7: expected an int for 'port'"
 }
 ```
+
+```bestie
+val config = toml.parse<Config>(text) catch |e| {
+    if (val p = toml.explain<Config>(text)) {
+        val own message = p.message()
+        defer message.free()
+        println(message)
+    }
+    return e
+}
+```
+
+`explain` reads the input a second time. A successful `parse` keeps no positions and pays nothing, and neither does a server that only answers "bad request".
 
 ---
 

@@ -19,7 +19,7 @@ import bestie.lib.strings
 ## 1. Design Principles
 
 1. **Text never changes, and the return type names the cost.** A function that selects part of the text returns a **`str`**: a view, with no copy and no allocation. A function that builds text returns an **`own str`**, which the caller owns.
-2. **Codepoint-aware by default** — indices in this module are **Unicode scalar (codepoint)** indices, not byte offsets. Byte-level access stays in core (`s[i]`, `s[lo..hi]`).
+2. **Codepoint-aware by default** — indices in this module are **Unicode scalar (codepoint)** indices, not byte offsets. Finding a codepoint index means counting from the start, which is O(n). Code that scans long text uses the functions whose names begin with `byte` (§4.1), which are O(1) at a known offset.
 3. **Parsing is explicit and fallible** — string→value conversions return `T ! ParseError`; there is no silent default.
 4. **No implicit locale** — case conversion uses Unicode default case mapping. Locale-sensitive behavior is out of scope for this module.
 5. **No hidden allocation** — only the functions that return `own str` allocate, once each.
@@ -28,7 +28,7 @@ import bestie.lib.strings
 
 ## 2. Parsing
 
-String→value parsing is provided as fallible extension functions, reusing the shared `ParseError` (see `lib/format.md` §10).
+String→value parsing is provided as fallible extension functions, with the shared `ParseError` (§10).
 
 ```bestie
 fun str.toInt():     int     ! ParseError
@@ -36,8 +36,13 @@ fun str.toInt8():    int8    ! ParseError
 fun str.toInt16():   int16   ! ParseError
 fun str.toInt32():   int32   ! ParseError
 fun str.toInt64():   int64   ! ParseError
+fun str.toInt128():  int128  ! ParseError
 fun str.toUInt():    uint    ! ParseError
+fun str.toUInt8():   uint8   ! ParseError
+fun str.toUInt16():  uint16  ! ParseError
+fun str.toUInt32():  uint32  ! ParseError
 fun str.toUInt64():  uint64  ! ParseError
+fun str.toUInt128(): uint128 ! ParseError
 fun str.toFloat32(): float32 ! ParseError
 fun str.toFloat64(): float64 ! ParseError
 fun str.toBool():    bool    ! ParseError   // "true" / "false"
@@ -103,6 +108,29 @@ if (val i = path.indexOf("/")) {
 }
 ```
 
+### 4.1 Searching by Byte Offset
+
+`indexOf` counts codepoints, and `substring` counts them again. In a tokenizer that walks a large file this makes every step slower than the one before. The byte forms do the same work without counting:
+
+```bestie
+fun str.byteIndexOf(needle: str, from: int = 0): int ?    // byte offset of the first match at or after `from`
+fun str.byteLastIndexOf(needle: str): int ?
+fun str.byteSubstring(start: int, end: int): str          // O(1): the text between two byte offsets
+```
+
+```bestie
+var start = 0
+while (val end = text.byteIndexOf(";", from: start)) {
+    run(text.byteSubstring(start, end))
+    start = end + 1
+}
+run(text.byteSubstring(start, text.byteSize()))
+```
+
+* An offset from `byteIndexOf`, or from a `Match` of `regex.md` §4.2, is always on a character boundary.
+* `byteSubstring` **panics** when an offset is out of range or falls inside a character, so the result is always valid text. The check looks at one byte at each end.
+* The word `byte` in the name keeps the two kinds of index apart. Do not pass one where the other is expected.
+
 ---
 
 ## 5. Splitting and Joining
@@ -111,12 +139,13 @@ if (val i = path.indexOf("/")) {
 fun str.split(sep: str):     SplitSequence       // each is a Sequence<str>
 fun str.splitLines():        LineSequence        // splits on \n / \r\n
 fun str.splitWhitespace():   WordSequence        // splits on runs of whitespace
+fun str.splitOnce(sep: str): (str, str) ?        // before and after the first `sep`; absent when there is none
 fun <S impl Iterable<str>> S.join(sep: str): own str    // inverse of split
 ```
 
 Rules:
 
-* The three `split` functions return a `Sequence<str>` (`functional.md`): each piece is found when the loop asks for it, and is a view of the original text. **Splitting allocates nothing.**
+* `split`, `splitLines`, and `splitWhitespace` return a `Sequence<str>` (`functional.md`): each piece is found when the loop asks for it, and is a view of the original text. **Splitting allocates nothing.**
 * To keep the pieces, copy them, and the cost is written out: `s.split(",").map(p => p.toStr()).toList()` is an `own List<own str>`.
 * `split` on an empty separator is a **compile-time error** (ambiguous) — use `chars()` from core to iterate scalars instead.
 * `split` never drops empty fields silently; `"a,,b".split(",")` yields `"a"`, `""`, `"b"`.
@@ -124,6 +153,8 @@ Rules:
 
 ```bestie
 for (field in line.split(",")) { … }        // field: str, a view of line
+
+val (key, value) = line.splitOnce("=") ?: return    // "path=/a=b" gives "path" and "/a=b"
 
 val own back = "a,b,c".split(",").join("-")  // "a-b-c"
 defer back.free()
@@ -220,7 +251,7 @@ val own result = sb.toStr()
 
 ## 10. Error Model
 
-Parsing functions return the shared `ParseError`:
+`ParseError` is declared here, in `bestie.lib.strings`. The parsers of `math.md` and `format.md` return the same one:
 
 ```bestie
 errors ParseError {
