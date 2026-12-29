@@ -764,7 +764,7 @@ type Seconds as float64
 
 * `X` is a distinct type from `Y` — they cannot be used interchangeably
 * No implicit conversion in either direction
-* Zero runtime overhead — same memory layout as `Y`
+* Zero runtime overhead — same memory layout as `Y`. A type with a range may be stored in fewer bytes (§6.2)
 * `X` automatically inherits all methods and operators of `Y`. An operator that gives a `Y` for two `Y`s gives an `X` for two `X`s; a method keeps the signature it was declared with. A type with a range is different (§6.2, *Arithmetic*)
 * `X` may implement additional protocols
 
@@ -877,12 +877,13 @@ After construction, the range is a fact the compiler uses: one check at the cons
 * Runtime construction via `try (x as T)` emits one check at the construction site only
 * Range information propagates through `type X as Y in range` — the newtype inherits the constraint
 * Two constrained types with different ranges are distinct types even if they share the underlying type
+* In memory, a constrained integer takes the narrowest width that holds its range: `sizeOf(Score)` is 1, although `int32` has 4 bytes (`memory-layout.md` §4.3). A `ptr<Score>` therefore does not point at an `int32`
 
 ---
 
 ### 6.3 Compact Representation Guarantee
 
-The compiler is **obligated** to use the minimum valid representation for every type — enum tags, niches, sealed-class tags, `bool`, `char`, and packed class fields. You do not opt in. There is no `@layout` / `@stable` escape hatch in core; FFI that must match a C header uses `bestie.api.foreign` (`@repr(C)`).
+The compiler is **obligated** to use a compact representation for every type — enum tags, niches, sealed-class tags, `bool`, `char`, and packed class fields. You do not opt in. There is no `@layout` / `@stable` escape hatch in core; FFI that must match a C header uses `bestie.api.foreign` (`@repr(C)`).
 
 The layout rules themselves — field placement, size vs. stride, type words, tags, niches, and the header-free allocator — are specified in `memory-layout.md`. How the compiler implements them: `docs/compiler/compiler-architecture.md` (layout compaction).
 
@@ -2212,6 +2213,7 @@ The decisive difference — and the reason one keyword cannot cover both — is 
 
 * the `target` object — `target.os`, `target.arch`, `target.bits`, `target.endian`
 * the `build` object — `build.mode`, `build.debug`
+* CPU features — `target.has("avx2")` (`constants.md` §1.2)
 * custom build flags — `target.flag("NAME")`
 * any `const` value or `@pure` call over constants (§2)
 * compile-time type queries — `sizeOf(T)`, `typeOf(x)` (§15)

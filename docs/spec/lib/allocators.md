@@ -183,6 +183,7 @@ protocol GlobalAllocator {
 ```
 
 * `alloc` returns absent when memory is exhausted; the compiler-generated allocation path turns that into a panic, or into an error for fallible allocation APIs.
+* `Type.new()` asks for the size of the object and for its alignment, but at least 8 on a 64-bit target and 4 on a 32-bit one (`core/memory-layout.md` §10). `alloc` must respect it, because the compiler uses the low address bits.
 * `free` always receives the size and alignment of the original allocation — deallocation is sized (`memory-layout.md` §10).
 * A function that allocates for its caller takes the allocator as a parameter: `fun <A impl GlobalAllocator> build(a: A)`, called as `build(heap)` or `build(arena.address())`. As with collections (`utils.md` §2.3), `ptr<A>` implements the protocol whenever `A` does, so an arena is passed by address and never copied.
 * One module-level `val` per program is registered with `@globalAllocator`. It must be safe to call from several threads, so an `Arena` or a `FixedBuffer` cannot be registered. On hosted targets it replaces the default allocator; on freestanding targets it is the only one.
@@ -259,6 +260,34 @@ Rules:
 * **Freestanding without an allocator.** Calling `heap` on a freestanding target with no registered allocator is the same compile-time error as any other heap allocation (`core/freestanding.md` §3.4).
 * **`heap` cannot be registered.** `@globalAllocator` on a binding of type `Heap` is a compile-time error: it would forward to itself.
 * **Naming.** `heap` is camelCase like every module-level `val`, and `Heap` is PascalCase like every library type (`core/lang.md` §3.1.3a). It is a `val` because the program's allocator is fixed at compile time. A local binding named `heap` shadows it under the ordinary rules (`core/lang.md` §4.8.3). The priority-queue collection is `PriorityQueue<T>` (`collections.md`), so the word has one meaning in Bestie: memory.
+
+### 4a.4 The Default Allocator
+
+On hosted targets, a program that registers no allocator uses this one. It is made for many small objects, taken and given back by several threads. It is written in Bestie, ships with the toolchain, and is left out of a program that registers another.
+
+**Sizes.** A request is rounded up to a size class: 8, 16, 32, 48, 64, 80, 96, 112, and 128 bytes, and from there four classes for each doubling, up to 32 KiB. Above 128 bytes, less than a fifth of a slot is unused. A block of 64 KiB, or a larger one for the larger classes, holds slots of one class only. The slots have no header.
+
+**Taking and giving back.**
+
+| Step | Cost |
+| ---- | ---- |
+| `new()` takes the first slot from this thread's list for the class | A few instructions, no lock |
+| `free()` puts the slot on this thread's list for the class | A few instructions, no lock |
+| The list is empty, or holds more than 64 KiB | Half a list is exchanged with the shared store, under a lock for that class |
+| The shared store has no free slot | A new block from the operating system, which is asked for many at once |
+
+* **The class is known when the program is compiled**, wherever the type is: `sizeOf(T)` is a constant. So `new()` and `free()` do not compute it, and in an optimized build the first two rows are written out in place, without a call.
+* **`free()` is given the size** (`core/memory-layout.md` §10), so it does not look anything up in the block. That lookup, a likely cache miss, is what `free` in C has to do.
+* **Freeing on another thread** is the same operation. The slot goes on the list of the thread that frees it, and the shared store brings it back to the threads that need it. When a thread ends, its lists go to the shared store.
+* **The slot freed last is used first**, since it is likely still in the cache.
+
+**Large requests** above 32 KiB get whole pages of 4 KiB, and those above 1 MiB come directly from the operating system.
+
+**Memory goes back.** When all slots of a block are in the shared store, the block is free for any class. Free blocks that have not been used for about a second are returned to the operating system. This happens during later calls of the allocator. There is no background thread.
+
+**Alignment.** A slot is aligned to 16 bytes, except in the 8-byte class. A request for more is rounded up to a class whose size is a power of two, and such slots are aligned to their size, up to 4 KiB. Anything above is a large request.
+
+The numbers here describe the current allocator and may change with a toolchain. What a program can rely on is the protocol of §4a.1.
 
 ---
 

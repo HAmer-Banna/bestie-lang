@@ -717,7 +717,7 @@ val avg = average(scores)         // the array is viewed, not copied
 
 **An array converts to a read-only `slice<T>` wherever one is expected.** The conversion is a view — it copies nothing and keeps the length — so it is not decay, and it needs no syntax. A *mutable* view is never implicit: passing `arr[..]` to a `slice<var T>` parameter is how a call site says the callee may write the caller's array.
 
-**A `val` array parameter is never copied.** Parameters are `val` unless declared `var` (`memory.md` §6.1), and a `val` parameter of a value type larger than two machine words is passed as a pointer to the caller's storage. The semantics are still those of a copy — the callee cannot modify it — so the pointer is invisible. Only a `var` parameter, which the callee may modify, costs a real copy.
+**A `val` array parameter is never copied.** Parameters are `val` unless declared `var` (`memory.md` §6.1), and a `val` parameter of a value type larger than four machine words is passed as a pointer to the caller's storage. The semantics are still those of a copy — the callee cannot modify it — so the pointer is invisible. Only a `var` parameter, which the callee may modify, costs a real copy.
 
 #### Not Go's Arrays
 
@@ -1010,7 +1010,7 @@ Bestie also has two important **type forms** built on top of the core type syste
 
 ### 8.1 Newtypes
 
-`type X as Y` creates a distinct type with the same representation as `Y`.
+`type X as Y` creates a distinct type with the same representation as `Y`. One with a range may take fewer bytes (`lang.md` §6.2).
 
 ```bestie
 type UserId as int64

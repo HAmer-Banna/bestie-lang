@@ -114,7 +114,7 @@ These are **semantic**, not exposed as language modes.
 Used for:
 
 * Value types
-* Inlined classes
+* Objects that live in one function (§12.1)
 * Function-local variables
 * Temporaries
 
@@ -124,7 +124,7 @@ Properties:
 * Compile-time known layout
 * Zero allocation cost
 
-All values are stack-allocated unless explicitly moved elsewhere.
+All values are stack-allocated unless they are part of something that lives elsewhere.
 
 ---
 
@@ -136,12 +136,12 @@ Used only when:
 * Ownership must outlive the current scope
 * Dynamic size requires it
 
-Heap allocation is **never implicit**.
+Heap allocation is **never implicit**. `new()` is where it may happen, and at most once: the compiler leaves it out when the object can live in its owner or on the stack (§12).
 
 Example:
 
 ```bestie
-own user = User.new()
+val own user = User.new()
 ```
 
 ---
@@ -188,15 +188,15 @@ Properties:
 
 ### 4.2 Reference Types
 
-The following class kinds are **heap-allocated reference types**. A value of these kinds is a reference to a heap object, not the object itself.
+The following class kinds are **reference types**. A value of these kinds is a reference to an object, not the object itself. The object is on the heap, unless the compiler finds a cheaper place that makes no difference to the program (§12).
 
 | Kind | Reference type? | Notes |
 | ---- | --------------- | ----- |
-| `class` | ✅ | Default: heap-allocated, identity semantics |
-| `open class` | ✅ | Same, plus a 32-bit type word when the hierarchy has `virtual` methods (`memory-layout.md` §7) |
+| `class` | ✅ | The default, with identity semantics |
+| `open class` | ✅ | Same, plus a type word of 4 bytes, or a shorter tag, when the hierarchy has `virtual` methods (`memory-layout.md` §7, §8) |
 | `abstract class` | ✅ | Cannot be instantiated directly |
 
-A `class` is an identity on the heap. It is **not copyable**. To hold one you either **own** it or **point** at it. §6 gives the rules for passing one to a function. To store one on another object without owning it, the field is `ref` (see §5).
+A `class` is an identity. It is **not copyable**. To hold one you either **own** it or **point** at it. §6 gives the rules for passing one to a function. To store one on another object without owning it, the field is `ref` (see §5).
 
 Indirection and ownership exist **only** via explicit constructs:
 
@@ -452,7 +452,7 @@ fun length(v: Vec3): float32 { ... }           // val: read-only in the body
 fun normalized(var v: Vec3): Vec3 { ... }      // var: a private, modifiable copy
 ```
 
-**A `val` parameter is a copy in meaning, not necessarily in machine code.** For a value type larger than two machine words — a big `value class`, an `array<T>[N]` — the compiler passes a pointer to the caller's storage instead of copying it. Nothing can observe the difference: the callee cannot write a `val` parameter, and the caller is suspended for the duration of the call. The one exception is raw-pointer aliasing — writing, through a `ptr<T>`, to storage that was passed as a `val` parameter of the same call is the programmer's responsibility, like every other `ptr<T>` write. A `var` parameter is always a real copy, because the callee may modify it.
+**A `val` parameter is a copy in meaning, not necessarily in machine code.** A value type of up to four machine words, or up to four floats, travels in registers. For a larger one — a big `value class`, an `array<T>[N]` — the compiler passes a pointer to the caller's storage instead of copying it. Nothing can observe the difference: the callee cannot write a `val` parameter, and the caller is suspended for the duration of the call. The one exception is raw-pointer aliasing — writing, through a `ptr<T>`, to storage that was passed as a `val` parameter of the same call is the programmer's responsibility, like every other `ptr<T>` write. A `var` parameter is always a real copy, because the callee may modify it.
 
 Copy is allowed only when `T` is copyable: primitives, `value class`, `data class` without `own` fields, `enum` without `own` payloads, `array` of copyable elements, `ptr<T>` (copies the address), `slice<T>` and `str` (copy the view words — the source must still outlive the view). An `own str` that is passed to a `str` parameter is viewed, not copied or moved.
 
@@ -1076,7 +1076,7 @@ A pointer made from a constant address is itself a compile-time constant, so it 
 
 `fromAddr` is the inverse of `p.addr` (§8.4.2): `ptr<T>.fromAddr(p.addr)` gives `p` back, as a present `ptr<T> ?`. It is an ordinary call; whether the address holds a `T` is the programmer's to uphold, as with every `ptr<T>`.
 
-**A pointer is an address.** Bestie has no provenance model. Two pointers with the same address designate the same memory, however each was made; turning a pointer into an integer and back (`p.addr`, `fromAddr`) loses nothing. The optimizer takes aliasing facts only from what the language states — `own`, `val`, `const`, exclusive slices — never from guessing where a `ptr<T>` came from (`compiler/codegen-advantages.md` §2.1).
+**A pointer is an address.** Bestie has no provenance model. Two pointers with the same address designate the same memory, however each was made; turning a pointer into an integer and back (`p.addr`, `fromAddr`) loses nothing. The optimizer takes aliasing facts only from what the language states — ownership, `val`, `const`, exclusive slices, and fields whose address no code takes — never from guessing where a `ptr<T>` came from (`compiler/codegen-advantages.md` §2.1). Code that computes the address of a field itself uses `offsetOf`, which counts as taking it.
 
 **At the C boundary.** A C pointer that may be `NULL` is declared `ptr<T> ?` — in a `foreign fun` signature and in a `@repr(C)` field alike — and the bits pass through unchanged (`api/foreign.md` §8). A `foreign` declaration that says `ptr<T>` where C can produce `NULL` is a wrong declaration, like any other wrong `foreign` type.
 
@@ -1099,7 +1099,7 @@ Rules:
 * **Atomic access to existing memory** is a cast: `p.cast<Atomic<T>>()`. `Atomic<T>` has the size of `T` (`lib/concurrency.md` §5), so this reaches a word that C code or another process laid out as a plain `T`. Its alignment may be stricter than `T`'s, so test with `p.isAligned<Atomic<T>>()` when the address is not known to satisfy it.
 * Casting **to a stricter alignment** than the address satisfies is undefined on access; alignment is the programmer's responsibility. The required alignment of `T` is compile-time known, and `p.isAligned<U>(): bool` tests an address before a stricter cast.
 * **A cast keeps `const`.** On a `ptr<const T>`, `cast<U>()` gives `ptr<const U>`. So do `offset`, `toSlice`, and every other operation that makes a pointer or a view from a pointer: none of them drops a `const`.
-* **Removing `const`** is written out: `@trusted (p as ptr<T>)` on a `ptr<const T>`. Without `@trusted` it is a compile-time error. Ordinary code never needs it. It exists for memory that really is writable but arrived through a read-only type. Writing through it to a `const`, to a `val` of a value type, or to an `immutable` object is undefined behavior, because the compiler relies on those never changing.
+* **Removing `const`** is written out: `@trusted (p as ptr<T>)` on a `ptr<const T>`. Without `@trusted` it is a compile-time error. Ordinary code never needs it. It exists for memory that really is writable but arrived through a read-only type. Writing through it to a `const`, to a `val` of a value type, to a `val` field, or to an `immutable` object is undefined behavior, because the compiler relies on those never changing.
 * **C declarations that forgot `const`** need no cast. When a C function only reads its argument, declare the parameter `ptr<const T>` in the `foreign fun`, whatever the header says (`api/foreign.md` §4.1).
 * A reinterpret cast between unrelated pointee types is not, by itself, a compile-time error — it is the explicit low-level boundary — but statically provable misuse (e.g., access beyond a known size) is still rejected per §8.5.
 
@@ -1409,7 +1409,7 @@ fun show(s: ptr<const Server>) {
 
 `const` is shallow, as in C (`immutability.md` §2). It covers the value the pointer reaches, including its inline fields. An object that a `class`-typed field refers to is a separate object, with its own rule. For protection all the way down, use an `immutable class`.
 
-**`virtual` type word and sealed tag:** The hidden 32-bit type word at offset 0 of a `virtual` hierarchy object, and the tag of a sealed hierarchy (`memory-layout.md` §7–§8), are **never user-accessible**. They do not appear as field names, cannot be read, and cannot be overwritten through any typed pointer, including `ptr<OpenClass>`. Overwriting them through `ptr<byte>` and raw offsets is possible (it is raw, low-level code) but is the programmer's exclusive responsibility.
+**`virtual` type word and tag:** The hidden 32-bit type word at offset 0 of a `virtual` hierarchy object, and the tag of a closed hierarchy (`memory-layout.md` §7–§8), are **never user-accessible**. They do not appear as field names, cannot be read, and cannot be overwritten through any typed pointer, including `ptr<OpenClass>`. Overwriting them through `ptr<byte>` and raw offsets is possible (it is raw, low-level code) but is the programmer's exclusive responsibility.
 
 ---
 
@@ -1473,7 +1473,7 @@ class UserService {
 | | Type parameter | `abstract class` |
 | - | -------------- | ---------------- |
 | Call | Direct, can be inlined | `virtual`; direct where only one implementation can be reached (`memory-layout.md` §7.3) |
-| Cost | One compiled copy for each type | The type word, 4 bytes in each stored object |
+| Cost | One compiled copy for each type | The type word or tag, 1 to 4 bytes in each stored object |
 | Different types in one collection | No | Yes |
 | Whoever stores the class | Names the type parameter too | Changes nothing |
 | Suits | Wrappers, containers, inner loops | Services, repositories, plug-in points |
@@ -1620,13 +1620,53 @@ arr[0] = other                  // replace the stored pointer (arr is var)
 
 ---
 
-## 12. Stack vs Heap Optimization
+## 12. Where an Object Lives
 
-* Value types prefer stack allocation
-* Escape analysis applies
-* Heap allocation is explicit
+`Type.new()` makes an object, and the program decides who owns it and when it is freed. **Where its bytes lie** is the compiler's choice, and it avoids the heap wherever ownership shows that the heap is not needed. Three rules do that. They never add a cost, and a program cannot tell the difference, except by its speed.
 
-The compiler may inline, elide, reorder, and optimize as long as observable behavior is preserved.
+| The object is | Its place |
+| ------------- | --------- |
+| Created by a class for its own `val own` field | Inside the owner (`memory-layout.md` §5.1) |
+| Created and freed in one function | On the stack (§12.1) |
+| Returned by a function that created it | Where the caller wants it (§12.2) |
+| Anything else | On the heap |
+
+A value type is always in place: in a register, on the stack, or inside what holds it.
+
+### 12.1 Objects That Live in One Function
+
+```bestie
+fun countWords(text: str): int {
+    val own seen = Set<own str>.new()        // the set object: on the stack
+    defer seen.freeDeep()
+    for (w in text.splitWhitespace()) { seen.add(w.toStr()) }
+    return seen.size()
+}
+```
+
+An object bound to a `val own` local lies on the stack when the function that creates it also frees it on every path, and never gives it away: no `move`, no return, no consuming method (`oop.md` §9.1.1). A `var own` local can be reassigned or used in `swap`, which would let the object leave through another name, so its object is on the heap.
+
+* **Pointers to it do not matter.** Ownership says when the object ends, and a pointer that is used after `free` is wrong wherever the object was. So the rule needs no search for escaping pointers. It is a look at one function, and works the same in every build mode.
+* **What the object owns is not affected.** The buffer of a list is on the heap, because its size is known only at run time.
+* **There is a limit**, so that stacks stay small: together, the objects placed this way in one function take at most 1/16 of the target's `stack-frame-warn` (`freestanding.md` §8), which is 1 KiB on hosted targets by default. Objects are placed in the order in which they are written, and one that does not fit goes to the heap.
+* An object created in a loop uses the same place in every round.
+* On a freestanding target without an allocator, `new()` stays a compile-time error (`freestanding.md` §3.4), also where this rule would apply. Whether a program compiles must not depend on a size limit.
+
+### 12.2 Objects That Are Returned
+
+```bestie
+fun loadUsers(path: Path): own List<own User> ! IoError {
+    val own users = List<own User>.new()
+    errdefer users.freeDeep()
+    …
+    return users
+}
+```
+
+When every object that a function returns is one it created itself, the caller can say where to build it. A caller that would place the object on its own stack (§12.1) passes the address, and the function builds the object there. No allocation is made, and nothing is copied on the way back.
+
+* The compiler records this with the function, as it does the views it returns (`types.md` §6). Callers in other modules see it too.
+* It applies where the called function is known. A call through a `virtual` method or an `fn` returns an object from the heap.
 
 ---
 

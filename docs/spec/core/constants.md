@@ -40,6 +40,22 @@ when (target.flag("ENABLE_SIMD")) {
 
 Flags that are not declared are `false` by default — **no runtime check, no linker symbol, no data**. An undeclared flag simply eliminates its branch.
 
+### 1.2 CPU Features
+
+`target.has(name)` is `true` when every CPU that the target allows has the feature. That follows from the target's `cpu` setting (`tools/package-manager.md` §4.2):
+
+```bestie
+when (target.has("avx2")) {
+    // may use AVX2 instructions through asm (freestanding.md §4)
+} else {
+    // works everywhere
+}
+```
+
+* The names are those of the CPU makers, in lower case: `"sse4.2"`, `"popcnt"`, `"avx2"`, `"bmi2"`, `"aes"`, `"neon"`, `"lse"`.
+* A feature of another architecture is `false`. A name that no architecture has is a compile-time error, because it is a typing mistake.
+* It is a constant like the fields above, and not a test of the machine that runs the program.
+
 ---
 
 ## 2. The `build` Object

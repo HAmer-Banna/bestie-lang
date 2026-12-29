@@ -92,7 +92,7 @@ The exact semantics of each are enforced at compile time.
 
 **Every annotation in this table is a hint, a suppression, or metadata.** None of them changes what a declaration *is*, how it is laid out, or how a call dispatches. The linkage annotations (`@section`, `@used`, `@weak`) tell the linker where a symbol goes; the registration annotations (`@panicHandler`, `@globalAllocator`) tell the toolchain which declaration fills a role. The declarations themselves are unchanged. That is the dividing line between an annotation and a keyword in Bestie, and it is why `immutable`, `virtual`, and `override` are **keywords, not annotations**:
 
-* `virtual` adds a type word to the object and turns a direct call into an indirect one — it changes layout *and* dispatch (`oop.md` §2.3, `memory-layout.md` §7).
+* `virtual` adds a type word or tag to the object and turns a direct call into an indirect one — it changes layout *and* dispatch (`oop.md` §2.3, `memory-layout.md` §7).
 * `override` is a checked assertion about a hierarchy, not a hint — the compiler rejects it when it is false (`oop.md` §6).
 * `immutable` changes which methods a type has (`core/immutability.md` §2.1).
 

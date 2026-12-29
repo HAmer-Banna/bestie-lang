@@ -102,8 +102,8 @@ This is **early binding**.
 
 * Requires `virtual`
 * `override` mandatory on every overriding method
-* Vtables generated only for open `virtual` hierarchies
-* Sealed `virtual` hierarchies may use compact tags and direct dispatch instead of vtables
+* Method tables are generated only for `virtual` hierarchies that other modules can extend
+* `virtual` hierarchies that are sealed, or stay inside their module, use a compact tag and direct dispatch instead (`memory-layout.md` §8)
 * Dispatch happens at runtime
 
 This is **late binding**, and is **opt-in only**.
@@ -1436,7 +1436,7 @@ Properties:
 Rules:
 * Base must be open or abstract
 * No implicit inheritance outside the permit list
-* Sealing replaces the 32-bit type word with a compact type tag (`memory-layout.md` §8)
+* Sealing gives the hierarchy a compact type tag instead of the 32-bit type word (`memory-layout.md` §8)
 * Calls through sealed hierarchies may lower to direct tag-switch dispatch instead of vtables
 
 ### 12.2 Sealed Protocols

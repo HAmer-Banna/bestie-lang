@@ -53,8 +53,8 @@ A program can always be built with `bestiec` alone, given the sources. `bestie` 
 
 | Command | Does |
 | ------- | ---- |
-| `bestie build [<target>]` | Resolve, fetch, compile, link: every target, or the one named. `--stack-report` prints the deepest stack path (`core/freestanding.md` §8) |
-| `bestie run [<target>] [-- args]` | Build and run an executable target — the only one, or the one named |
+| `bestie build [<target>]` | Resolve, fetch, compile, link: every target, or the one named. `--stack-report` prints the deepest stack path (`core/freestanding.md` §8), and `--cpu` overrides the target's CPU (§4.2) |
+| `bestie run [<target>] [-- args]` | Build and run an executable target — the only one, or the one named. `--record <file>` also records how it is used (§4.7) |
 | `bestie build <file>.bst` · `bestie run <file>.bst` | Build or run a single file with no project (`modules-and-packaging.md` §2.2) |
 | `bestie check` | Type-check without generating code |
 | `bestie test [<pattern>]` | Build and run tests (`lib/test.md` §5) |
@@ -130,7 +130,6 @@ links = [
 ]
 
 [profile.release]
-lto   = true
 strip = true
 
 [tasks]
@@ -165,6 +164,7 @@ A key that this document does not define is an error, so a misspelled setting is
 | `flags` | Names for which `target.flag("NAME")` is `true` (`core/constants.md` §1.1). They apply to this project's own code, never to a dependency |
 | `static` | Linux only: link musl statically for a dependency-free file (`modules-and-packaging.md` §13.3) |
 | `triple` | The target triple. Defaults to the host, or to `--triple`. An OS of `none` makes the target freestanding (`core/freestanding.md` §2) |
+| `cpu` | The oldest CPU the program must run on, such as `"x86-64-v3"` or `"cortex-m4"`. See below |
 | `entry` | Freestanding: the `export(c)` function the program starts at (`freestanding.md` §3.1) |
 | `linker-script` | A linker script passed to the platform linker unchanged (`freestanding.md` §6.3) |
 | `link-args` | Extra arguments for the platform linker |
@@ -177,6 +177,21 @@ A key that this document does not define is an error, so a misspelled setting is
 * A project has at most one `library` target. Its `modules` are the ones that other projects may depend on, and every other module stays inside the project. A `library` takes only `name`, `kind`, `modules`, and `flags`, because the rest is decided by the program that uses it.
 * A project with no `[[target]]` table is a single `library` target if it has no `main`, and a single `executable` otherwise.
 * A project published to the registry must contain a `library` target — that is what other projects depend on.
+
+**`cpu` decides which instructions the compiler may use.** A newer level gives faster code, and the program no longer runs on older machines:
+
+```toml
+[[target]]
+name = "server"
+kind = "executable"
+cpu  = "x86-64-v3"      # needs a CPU with AVX2, made since about 2013
+```
+
+* The default is the lowest level of the platform, so that a program runs everywhere: `x86-64`, `armv8-a`, or `apple-m1` for macOS on ARM64. On other platforms the triple states it.
+* The value is a level (`x86-64-v2`, `armv8.2-a`) or the name of one CPU. `bestiec --help cpu` lists them, and an unknown name is an error.
+* It applies to the whole program, dependencies included, since everything is compiled from source. Code can ask with `target.has("avx2")` (`core/constants.md` §1.2).
+* `bestie build --cpu <name>` overrides it. There, `native` means the machine that builds. The manifest does not accept `native`, because the same project would then give a different program on each machine.
+* A hosted program checks at its start that the CPU has what it needs. If not, it stops with a message that names the missing feature, instead of failing at some later instruction.
 
 ### 4.3 `[dependencies]` and `[dev-dependencies]`
 
@@ -288,7 +303,8 @@ debug-info = "full"
 | ----- | ------ | ------- |
 | `mode` | `debug`, `release`, `safe` | The core build mode — overflow and check behavior (`core/exceptions.md` §4.2, `core/lang.md` §22) |
 | `opt` | `none`, `size`, `speed` | Optimization goal |
-| `lto` | `true` / `false` | Link-time optimization across all modules |
+| `lto` | `true` / `false` | Optimize all modules together in a final step (`compiler/compiler-architecture.md` §5.2) |
+| `recording` | A path | How the program is really used, recorded with `bestie run --record`. See below |
 | `strip` | `true` / `false` | Remove symbols from the artifact |
 | `debug-info` | `none`, `lines`, `full` | Debug information emitted (`tools.md` §5) |
 | `panic-info` | `full`, `location`, `none` | What a panic carries — `none` strips every panic message and file name from the binary (`core/freestanding.md` §3.3) |
@@ -296,7 +312,7 @@ debug-info = "full"
 | Default | `debug` | `release` | `safe` |
 | ------- | ------- | --------- | ------ |
 | `opt` | `none` | `speed` | `speed` |
-| `lto` | `false` | `false` | `false` |
+| `lto` | `false` | `true` | `true` |
 | `strip` | `false` | `false` | `false` |
 | `debug-info` | `full` | `lines` | `lines` |
 | `panic-info` | `full` | `location` | `full` |
@@ -304,6 +320,22 @@ debug-info = "full"
 A profile you add must state its `mode`, and takes the defaults of that mode for the rest. `mode` of the three built-in profiles cannot be changed, so `--release` means the same in every project.
 
 The root project's profile applies to the whole build, dependencies included, so a release build is release all the way down. Profiles in a dependency's manifest are ignored.
+
+**Optimizing with a recording.** The compiler cannot see which functions and branches matter most. A recording tells it:
+
+```text
+bestie run --release --record perf/server.rec server -- --replay day.log
+```
+
+```toml
+[profile.release]
+recording = "perf/server.rec"
+```
+
+* `--record` builds the program with counters, runs it, and writes the file when it ends. The program is somewhat slower while it is recorded. An ordinary build contains no counters.
+* The file is part of the project, like a source file. The same sources and the same recording give the same program (§6.2).
+* It decides what is inlined and where code is placed. It never changes what the program does, or how its data is laid out (`core/memory-layout.md` §15).
+* A recording stays useful while the code changes. A function that has changed since is compiled as if nothing had been recorded for it, and `bestie build` says how much of the recording still applies.
 
 ### 4.8 `[tasks]`
 
@@ -328,7 +360,7 @@ A repository with several related projects declares a workspace at its root:
 members = ["services/orders", "services/billing", "libs/money"]
 
 [profile.release]
-lto = true
+strip = true
 ```
 
 * Members share one `bestie.lock`, one toolchain (the highest that a member asks for), and one output directory.
@@ -409,11 +441,11 @@ Nothing else happens. No step executes code from a dependency.
 
 **What a cached output is keyed by.** A compiled module may be reused only when everything that went into it is the same:
 
-* the toolchain, the triple, the profile's settings, and the flags
+* the toolchain, the triple, the `cpu`, the profile's settings, its recording, and the flags
 * the module's own sources
-* the **interface** of every module it depends on: the exported declarations, and the bodies that the compiler offers to other modules, which are the generic functions and the functions small enough to inline
+* the **interface** of every module it depends on: the exported declarations, the facts that the compiler recorded about its functions (`compiler/codegen-advantages.md` §2.2), and the bodies that it offers to other modules, which are the generic functions and the functions small enough to inline
 
-The last part matters because code from a dependency ends up inside the modules that use it. It also keeps rebuilds small: a change inside a function that is not offered to others recompiles only its own module.
+The last part matters because code from a dependency ends up inside the modules that use it. It also keeps rebuilds small: a change inside a function that is not offered to others recompiles only its own module, unless it changes one of those facts. With `lto = true`, the final step then runs again for the functions that it affects.
 
 | Location | Contents |
 | -------- | -------- |

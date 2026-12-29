@@ -37,7 +37,7 @@ Every build is for one of two kinds of target:
 | Examples | `x86_64-linux`, `arm64-macos`, `x86_64-windows` | `thumbv7em-none`, `x86_64-none`, `riscv64-none` |
 | Entry | `main` (`lang.md` §11), after the runtime initializes args, environment, and stdio | A symbol the target names (§3.1); nothing runs first |
 | Panic | Prints and terminates per build mode (`exceptions.md` §4.2) | Calls the program's panic handler (§3.3) |
-| Heap | Default size-classed allocator, replaceable (§3.4) | None until the program registers one (§3.4) |
+| Heap | Default size-classed allocator (`lib/allocators.md` §4a.4), replaceable (§3.4) | None until the program registers one (§3.4) |
 | `thread` | Available | Compile-time error |
 | `Fiber` | Available | Available once an allocator is registered — fibers need stacks |
 | lib | All of it | All of it except what needs a heap, unless one is registered |
@@ -62,6 +62,7 @@ A freestanding target is declared in the project manifest (`tools/package-manage
 name          = "firmware"
 kind          = "executable"
 triple        = "thumbv7em-none-eabihf"
+cpu           = "cortex-m4"
 entry         = "reset"
 linker-script = "link/stm32f4.ld"
 float         = "hard"
@@ -491,7 +492,7 @@ Mapping C bit-fields from a header is the job of `bestie bind` (`tools/tools.md`
 
 A kernel stack is a few kilobytes; an interrupt arrives on whatever stack is current; a microcontroller has no guard page. Bestie gives three guarantees and one tool.
 
-**No hidden large frames.** The compiler does not introduce a stack temporary the source did not ask for, other than register spills. A large value passed as a `val` parameter travels by pointer (`memory.md` §6.1); copying a large `array<T>[N]` happens only where the source copies it.
+**No hidden large frames.** The compiler does not introduce a stack temporary the source did not ask for, other than register spills and the objects of `memory.md` §12.1, whose total in a function is limited to 1/16 of `stack-frame-warn`. A large value passed as a `val` parameter travels by pointer (`memory.md` §6.1); copying a large `array<T>[N]` happens only where the source copies it.
 
 **Frame size warnings.** A function whose frame exceeds the target's `stack-frame-warn` (default 16 KiB hosted, 1 KiB freestanding) is reported with the locals responsible.
 
@@ -667,6 +668,7 @@ fun onPanic(info: PanicInfo): never {
 name          = "blinky"
 kind          = "executable"
 triple        = "thumbv7em-none-eabihf"
+cpu           = "cortex-m4"
 entry         = "reset"
 linker-script = "link/stm32f4.ld"
 float         = "hard"

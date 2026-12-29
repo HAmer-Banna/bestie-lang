@@ -253,8 +253,9 @@ A function returning `T ! E` uses a **register pair** on all targets:
 | `void` | none · `rax` | none · `x0` |
 | One word: `int`, `ptr<T>`, an object | `rax` · `rdx` | `x0` · `x1` |
 | Two words: `str`, `slice<T>`, `int128` | `rax`, `rdx` · `rcx` | `x0`, `x1` · `x2` |
-| A float | `xmm0` · `rax` | `v0` · `x0` |
-| Too large for registers | the caller's result slot · `rax` | the caller's result slot · `x0` |
+| Three or four words | `rax`, `rdx`, `rcx`, `rsi` · `rdi` | `x0`–`x3` · `x4` |
+| Up to four floats | from `xmm0` · `rax` | from `v0` · `x0` |
+| Larger | the caller's result slot · `rax` | the caller's result slot · `x0` |
 
 In the last row the caller passes the address of a result slot, and the callee writes only a successful `T` into it.
 

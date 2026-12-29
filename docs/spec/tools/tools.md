@@ -46,6 +46,7 @@ bestiec --module app=src/app/module.toml \
 | `-o <path>` | Where to write the artifact |
 | `--mode debug` · `release` · `safe` | The build mode (`core/lang.md` §22.2). The default is `debug` |
 | `--triple <triple>` | The platform to compile for. The default is the host |
+| `--cpu <name>` | The oldest CPU the program must run on (`package-manager.md` §4.2) |
 | `--module <name>=<descriptor>` | A module and its descriptor. The name is the one that other modules write in `depends` (`core/modules-and-packaging.md` §8.1) |
 | `--entry <module>` | The module that contains `main` |
 
@@ -139,6 +140,7 @@ not freed
 ```
 
 * It records what goes through the program's allocator, the default one or one registered with `@globalAllocator`. It also reports a block that is freed twice or with the wrong size, as `Debug` does (`lib/allocators.md` §4).
+* An object that the compiler placed inside its owner or on the stack (`core/memory.md` §12) is not an allocation, so it is not listed.
 * An `Arena` appears as the blocks it takes. To look inside one, wrap it in `Debug`.
 * The program runs more slowly and uses more memory while it is recorded. An ordinary build contains nothing of this.
 * It is for hosted targets.
