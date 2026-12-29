@@ -130,7 +130,7 @@ Case in Bestie carries facts a reader can check at a glance. For a type, it says
 
 | Kind | Convention | Examples |
 | ---- | ---------- | -------- |
-| Core built-in types — no import | `lowercase` | `int`, `uint128`, `float16`, `bool`, `char`, `str`, `byte`, `array<T>`, `slice<T>`, `range<T>`, `tuple`, `ptr<T>`, `fn`, `thread`, `global<T>`, `void`, `never` |
+| Core built-in types — no import | `lowercase` | `int`, `uint128`, `float16`, `bool`, `char`, `str`, `byte`, `array<T>`, `simd<T>`, `slice<T>`, `range<T>`, `tuple`, `ptr<T>`, `fn`, `thread`, `global<T>`, `void`, `never` |
 | Every other type — lib, api, user code; classes, protocols, enums, error sets, newtypes, unions, bitfields | `PascalCase` | `List<T>`, `Map<K,V>`, `PriorityQueue<T>`, `Atomic<T>`, `Fiber`, `Decimal128`, `Heap`, `Comparable`, `Ordering`, `IoError`, `Port` |
 | Functions, methods, named constructors, fields, properties, parameters, module-level `val`, local bindings (including a local `const`) | `camelCase` | `toStr`, `createSlice`, `readUnaligned`, `count`, `heap`, `shutdown` |
 | Module-level `const`, and constants on a type | `UPPER_SNAKE_CASE` | `UART_BASE`, `MAX_RETRIES`, `int32.MAX`, `float64.NAN` |
@@ -192,7 +192,7 @@ Each carries meaning only in the position listed, so `val override = 1`, `var va
 
 `absent` is the absent value of a `T ?`, needed because bare `return` only reaches return position and a field initializer needs a value to assign. It is **not** a null literal: it has no type of its own, is valid only where a `T ?` is expected, and cannot be compared with `==`, stored in a `T`, or dereferenced. Presence needs no counterpart — a `T` is accepted wherever a `T ?` is expected.
 
-Built-in **type names** — `int`, `uint`, `float`, `bool`, `char`, `str`, `byte`, `array`, `slice`, `range`, `tuple`, `ptr`, `thread`, `void`, `never` — are ordinary identifiers bound by the prelude, not reserved words. Shadowing one is legal and warned about, in exactly the way shadowing any prelude name is (§4.8.3).
+Built-in **type names** — `int`, `uint`, `float`, `bool`, `char`, `str`, `byte`, `array`, `simd`, `slice`, `range`, `tuple`, `ptr`, `thread`, `void`, `never` — are ordinary identifiers bound by the prelude, not reserved words. Shadowing one is legal and warned about, in exactly the way shadowing any prelude name is (§4.8.3).
 
 #### 3.1.5 Statement Termination
 
@@ -579,6 +579,7 @@ Primitive value types map directly to machine types:
 | `int`                             | Pointer-sized | Signed. Equivalent to C `intptr_t`. Use for indices, sizes, offsets. |
 | `uint`                            | Pointer-sized | Unsigned. Equivalent to C `uintptr_t` / `size_t`. |
 | `float16`, `float32`, `float64`   | 16 / 32 / 64-bit | IEEE 754 binary16 / binary32 / binary64 |
+| `bfloat16`                        | 16-bit        | Storage format, converted to `float32` for computing |
 | `float`                           | Target-default | The platform's natural IEEE-754 float (`float64` on all current mainstream targets). Use when you want "a float" without committing to a width. |
 | `bool`                            | 1-bit logical | `true` / `false`                         |
 | `char`                            | 32-bit        | Unicode scalar value (valid codepoint)   |
@@ -599,7 +600,7 @@ Like `int` and `uint`, `float` is resolved at compile time to the platform's nat
 
 Mixing `float` with fixed-width float types (`float16`, `float32`, `float64`) requires an explicit cast. No silent narrowing or widening.
 
-**`int128` / `uint128` and `float16`** are specified with the other numeric types in `types.md` §2.2–§2.4.
+**`int128` / `uint128`, `float16`, and `bfloat16`** are specified with the other numeric types in `types.md` §2.2–§2.4.
 
 **`byte` and `uint8`:**
 
@@ -1516,7 +1517,7 @@ Core owns the operator **inventory**, **precedence**, and **lowering**. Which ty
 | Comparison | `<` `<=` `>` `>=` | Numbers, `char`, `str`, `ptr<T>`, and types with `compareTo` (§15.3). For floats and NaN see `types.md` §2.4 |
 | Equality | `==` `!=` | §15.4 |
 | Logical | `and` `or` `not` | Words, not symbols. Short-circuiting |
-| Bitwise | `&` `\|` `^` `~` `<<` `>>` | Integers only; **not** overloadable |
+| Bitwise | `&` `\|` `^` `~` `<<` `>>` | Integers, and `simd` values (`types.md` §5a.3); **not** overloadable |
 | Assignment | `=` · `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Statement, never an expression |
 | Range | `..` `..=` | §9 |
 | Access | `.` `[]` `()` `::` · `?.` | Member, index, call, method reference · member if present (`absence.md` §3.2) |
@@ -1600,9 +1601,9 @@ An operator on a user-defined type lowers to a **method call**, resolved statica
 Rules:
 
 * **Comparing never copies.** The right operand of a comparison is passed by address, as a `ptr<const T>`, so `==` and `<` work for a `class` that implements them. When that operand is a value with no name, such as `a == b + c`, the compiler points at its temporary. Arithmetic takes its operand by copy, so it is for copyable types only.
-* **Primitives never lower.** On `int`, `float64`, `char`, `bool`, and `str`, every operator in §15.1 that the type supports is emitted directly as machine instructions. The table applies only to user-defined types.
+* **Primitives never lower.** On `int`, `float64`, `char`, `bool`, `str`, and `simd<T>[N]`, every operator in §15.1 that the type supports is emitted directly as machine instructions. The table applies only to user-defined types.
 * **`ptr<T>` supports only `==`, `!=`, and the ordering operators**, emitted directly as address comparisons (`memory.md` §8.7). It has no arithmetic operators: moving a pointer is `p.offset(n)` and measuring between two is `p.distanceFrom(q)` (`memory.md` §8.5.1 explains why).
-* **Bitwise and logical operators are not overloadable.** The bitwise set is defined on machine integers; `and` / `or` / `not` are boolean control flow whose short-circuiting a method call cannot express. There is no lowering row for them and no protocol to implement.
+* **Bitwise and logical operators are not overloadable.** The bitwise set is defined on machine integers and `simd` values; `and` / `or` / `not` are boolean control flow whose short-circuiting a method call cannot express. There is no lowering row for them and no protocol to implement.
 * **Overflow-explicit operators are not overloadable.** `+%` / `+\|` / `+!` describe machine-integer behavior; on a user-defined type they are a compile-time error.
 * Using an operator on a type that provides no matching method is a compile-time error. The only choice the compiler makes is the one in the table for a compound assignment, and both forms mean the same.
 * Newtypes (`type X as Y`, §6.1) inherit `Y`'s operators, including whatever `Y` lowers to.
@@ -2213,14 +2214,14 @@ The decisive difference — and the reason one keyword cannot cover both — is 
 
 * the `target` object — `target.os`, `target.arch`, `target.bits`, `target.endian`
 * the `build` object — `build.mode`, `build.debug`
-* CPU features — `target.has("avx2")` (`constants.md` §1.2)
+* CPU features and vector width — `target.has("avx2")`, `target.lanes<float32>()` (`constants.md` §1.2, §1.3)
 * custom build flags — `target.flag("NAME")`
 * any `const` value or `@pure` call over constants (§2)
 * compile-time type queries — `sizeOf(T)`, `typeOf(x)` (§15)
 
 ```bestie
-when (target.flag("ENABLE_SIMD")) {
-    // SIMD path — compiled only when the flag is set
+when (target.flag("ENABLE_TRACING")) {
+    // tracing code — compiled only when the flag is set
 }
 
 when (build.debug) {

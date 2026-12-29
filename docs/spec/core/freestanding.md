@@ -94,7 +94,7 @@ Until the startup code has run, the program must not read a `global<T>` (§3.5) 
 
 These work from the first instruction of the entry function, with no runtime and no allocator:
 
-* Every primitive, `value class`, `data class`, `enum`, tuple, `array<T>[N]`, `slice<T>`, `range<T>`, `T ?`, and `T ! E`
+* Every primitive, `value class`, `data class`, `enum`, tuple, `array<T>[N]`, `simd<T>[N]` where the target allows it (§10.2), `slice<T>`, `range<T>`, `T ?`, and `T ! E`
 * `ptr<T>` and everything in `memory.md` §8
 * `const` data, compiled into `.rodata`
 * `Atomic<T>`, `Ordering`, and barriers — `bestie.lib.concurrency` §5 needs no OS
@@ -225,13 +225,26 @@ Operands:
 | `clobber(loc)` | The instructions overwrite `loc`; the compiler saves anything it needs there |
 | `options(...)` | Assumptions the compiler may make — §4.2 |
 
-`loc` is either a specific register — `"eax"`, `"x0"`, `"a0"` — or `reg`, which lets the compiler choose a general-purpose register. Operands with `reg` are referred to in the template as `{0}`, `{1}`, … in operand order. The result of the expression is `void` with no outputs, the output's type with one, and a tuple in operand order with several.
+`loc` is either a specific register — `"eax"`, `"x0"`, `"a0"` — `reg`, which lets the compiler choose a general-purpose register, or `vec`, which lets it choose a vector register. Operands with `reg` or `vec` are referred to in the template as `{0}`, `{1}`, … in operand order. The result of the expression is `void` with no outputs, the output's type with one, and a tuple in operand order with several.
+
+This is also how a program uses an instruction that only one CPU family has. With `options(pure, nomem, nostack)` the compiler treats it like any other calculation:
+
+```bestie
+when (target.arch == "arm64" and target.has("aes")) {
+    fun aesRound(state: simd<byte>[16], key: simd<byte>[16]): simd<byte>[16] {
+        val mixed = asm("aese {0}.16b, {1}.16b", inout(vec) state, in(vec) key,
+            options(pure, nomem, nostack))
+        return asm("aesmc {0}.16b, {1}.16b", out(vec) simd<byte>[16], in(vec) mixed,
+            options(pure, nomem, nostack))
+    }
+}
+```
 
 Rules:
 
 * The template is a **string literal** in the target's assembly syntax — Intel syntax on x86, the vendor syntax elsewhere. It is not interpreted by Bestie beyond `{n}` substitution.
 * `asm` is meaningful only for one architecture, so it almost always sits inside `when (target.arch == …)`. An `asm` whose template does not assemble for the target is a compile-time error.
-* An operand's type must fit its register: integers, `bool`, `ptr<T>`, and on SIMD-capable targets vector types. Anything else is a compile-time error.
+* An operand's type must fit its register: integers, `bool`, and `ptr<T>` in a general-purpose register; a float, or a `simd<T>[N]` no larger than the register, in a vector register (`types.md` §5a). Anything else is a compile-time error.
 * `asm` does not need `@trusted`. Like `ptr<T>`, it is explicit by construction and found by searching for `asm(`. What the instructions do is the programmer's responsibility; the compiler checks only the operand contract.
 
 ### 4.2 What the Compiler Assumes
@@ -559,13 +572,13 @@ The target's `float` setting says what floating point is available:
 | ------- | ------- |
 | `"hard"` | Hardware FPU; floats in float registers |
 | `"soft"` | No FPU; `float16` / `float32` / `float64` arithmetic is compiled to library routines shipped with the toolchain |
-| `"none"` | No floating point at all — any `float`, `float16`, `float32`, or `float64` value in the program is a compile-time error |
+| `"none"` | No floating point at all — any `float`, `float16`, `float32`, or `float64` value in the program is a compile-time error, and so is a `bfloat16` |
 
 `"none"` is what a kernel wants: the kernel does not save the FPU state of the task it interrupted, so it must never use the FPU. `target.float` exposes the setting to `when`, so a library can provide a fixed-point fallback.
 
 ### 10.2 Vector Registers
 
-`simd-registers = false` forbids the compiler from using vector registers for anything — including the copies, zeroing, and auto-vectorized loops it would otherwise emit there. Explicit SIMD types (`vision.md` P1) become compile-time errors. Kernels and interrupt handlers use it for the same reason as `float = "none"`.
+`simd-registers = false` forbids the compiler from using vector registers for anything — including the copies, zeroing, and auto-vectorized loops it would otherwise emit there. A `simd<T>[N]` (`types.md` §5a) is a compile-time error, and `target.lanes<T>()` is 1. Kernels and interrupt handlers use it for the same reason as `float = "none"`.
 
 ### 10.3 Red Zone
 

@@ -150,7 +150,7 @@ Rules:
 | `int8` … `int64`, `uint8` … `uint64` | `int8_t` … `int64_t`, `uint8_t` … `uint64_t` |
 | `int128` / `uint128` | `__int128` / `unsigned __int128`, on targets whose C compilers define them; elsewhere they cannot cross |
 | `uint`   | `uintptr_t` / `size_t` |
-| `float16` | `_Float16` |
+| `float16` · `bfloat16` | `_Float16` · `__bf16`, on targets whose C compilers define them; elsewhere they cannot cross |
 | `float32` / `float64` | `float` / `double` — IEEE binary32 and binary64 on every supported target |
 | `bool`   | `_Bool`    |
 | `byte` / `uint8` | `uint8_t` |
@@ -158,6 +158,7 @@ Rules:
 | `ptr<T>` | `T*`       |
 | `ptr<byte>` | also `void*` — there is no `ptr<void>` (`core/types.md` §8.5) |
 | `void`   | `void`, as a return type only |
+| `simd<T>[N]` | Cannot cross. C's vector types differ for each CPU. Pass a `ptr<T>`, or put an `array<T>[N]` in a `@repr(C)` type |
 | `foreign fn(P) -> R` | `R (*)(P)` — a function pointer (§9) |
 
 C's `int`, `long`, `long double`, and the other types whose width the C ABI chooses per target are in §5.4.

@@ -303,8 +303,7 @@ Not included in `bestie.lib.algorithms`:
 
 * Parallel algorithms
 * Lazy and infinite sequences
-* Implicit SIMD
-* Auto-vectorization hints
+* Hints for vectorizing. Write such a loop with `simd<T>[N]` (`core/types.md` §5a)
 * Runtime specialization
 
 These belong to:

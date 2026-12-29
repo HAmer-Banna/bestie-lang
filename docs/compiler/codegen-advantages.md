@@ -84,6 +84,7 @@ C's calling convention is fixed by the platform. On x86-64 Linux, a `struct` of 
 | - | ------ | ----------------- |
 | Argument of up to four words | Each word in an integer register | Memory above two words |
 | Argument of up to four floats of one type | Each in a vector register | Memory above 16 bytes |
+| `simd<T>[N]` of up to four vector registers | In vector registers | Depends on the vector type and the compiler flags |
 | `str`, `slice<T>` | Two registers | Two, when passed as a `struct` |
 | Result of up to four words, or up to four floats | In registers | Memory above 16 bytes |
 | Result with an error or a flag | Value and error in registers, side by side (`exceptions.md` §3.6) | Usually an out-parameter, in memory |
@@ -237,7 +238,7 @@ A `List<Particle>` stores whole particles one after another. A loop that reads o
 ## 4. What Not to Expect
 
 * **Bestie will not beat expert, hand-tuned C on that C's own terms.** The gain is that ordinary Bestie code gets the optimizations an expert would apply by hand, without writing them.
-* **Vector code written by hand** needs SIMD types, which Bestie does not have yet (`vision.md` P1). The compiler uses vector instructions where it can prove the result is the same, and a sum of floats is not such a case (`backend.md` §5.2).
+* **Not every loop becomes vector code by itself.** The compiler uses vector instructions where it can prove the result is the same, and a sum of floats is not such a case (`backend.md` §5.2). Such a loop is written with `simd<T>[N]` (`spec/core/types.md` §5a), once for all CPUs, where C needs a version for each.
 * **Benchmarks must be honest.** When the project publishes performance numbers, it compares against both idiomatic and hand-optimized C and C++, and says which is which (`backend.md` §8).
 * **Foreign code keeps C's costs.** At every `foreign` boundary the C ABI, C layout, and C aliasing rules apply in full.
 

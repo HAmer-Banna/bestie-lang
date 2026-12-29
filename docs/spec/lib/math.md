@@ -149,7 +149,7 @@ for (r in 0..a.rows()) {
 * Not a tensor library — higher rank stays out of this module until a concrete need exists
 * Not a collection — it does not implement the collections builder API
 
-SIMD or hardware acceleration may apply inside the implementation; it is not exposed as a second type.
+The implementation may use `simd` values (`core/types.md` §5a); there is no second matrix type for it.
 
 ---
 
@@ -213,6 +213,27 @@ Extension functions are statically resolved and monomorphized (`core/fp.md` §11
 This set is the part of the numeric surface that keeps growing. `rotateLeft`, `nextPowerOfTwo`, and `copySign` in the tables above are all additions core could not have made without a language release. Not knowing that Bestie has `countOnes` teaches a programmer nothing wrong about the language; not knowing it has `data class` does.
 
 Core keeps the operators, because those must mean the same thing in Bestie 1 and Bestie 10.
+
+---
+
+### 4a.5 Functions on `simd` Values
+
+These exist for `simd<T>[N]` (`core/types.md` §5a) and work on each element:
+
+| Function | Elements | Notes |
+| -------- | -------- | ----- |
+| `a.min(b)` · `a.max(b)` | Numbers | The same as `a.less(b).select(a, b)` and `a.greater(b).select(a, b)`. So where either element is NaN, the result is the element of `b` |
+| `v.minElement()` · `v.maxElement()` | Integers | The smallest or largest element, as a `T` |
+| `v.abs()` | Signed integers, floats | As for one number |
+| `v.floor()` · `ceil()` · `trunc()` | Floats | |
+| `v.countOnes()` | Integers | Each count has the type of the element |
+| `v.rotateLeft(n)` · `rotateRight(n)` | Integers | One `int` count for all elements |
+| `sqrt(v)` | Floats | Correctly rounded |
+| `fma(a, b, c)` | Floats | `a * b + c`, rounded once |
+
+* **`fma` is exact everywhere, and therefore slow where the CPU has no such instruction.** On x86-64 it needs `cpu = "x86-64-v3"`. Test with `target.has("fma")`, and use `a * b + c` otherwise. The two round differently.
+* To limit values to a range, write `v.max(low).min(high)`. Followed by `truncateTo<T>()`, it converts pixels and audio samples to a smaller type, which the compiler does with the CPU's saturating instruction.
+* `sin`, `exp`, and the other functions of §5.1 do not exist for `simd` yet.
 
 ---
 

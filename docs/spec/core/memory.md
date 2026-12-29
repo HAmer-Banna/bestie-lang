@@ -173,6 +173,7 @@ Value types are **copied on assignment**. Every binding holds its own independen
 | Primitives (`int`, `float64`, `bool`, `byte`, …) | ✅ | Stack-allocated, zero overhead |
 | `str` | ✅ | A view: copying it copies two words, never the text. `own str` is the owner of text, and is moved (`types.md` §3) |
 | `tuple` | ✅ | Laid out inline, copied structurally |
+| `array<T>[N]`, `simd<T>[N]` | ✅ | All elements, inline (`types.md` §5, §5a) |
 | `value class` | ✅ | Copy-by-value, inlined at point of use |
 | `data class` | ✅ unless it has `own` fields — see §4.4 | Copy-by-value, deeply immutable |
 | `enum` (tag-only) | ✅ | Integer tag, no heap |
@@ -452,7 +453,7 @@ fun length(v: Vec3): float32 { ... }           // val: read-only in the body
 fun normalized(var v: Vec3): Vec3 { ... }      // var: a private, modifiable copy
 ```
 
-**A `val` parameter is a copy in meaning, not necessarily in machine code.** A value type of up to four machine words, or up to four floats, travels in registers. For a larger one — a big `value class`, an `array<T>[N]` — the compiler passes a pointer to the caller's storage instead of copying it. Nothing can observe the difference: the callee cannot write a `val` parameter, and the caller is suspended for the duration of the call. The one exception is raw-pointer aliasing — writing, through a `ptr<T>`, to storage that was passed as a `val` parameter of the same call is the programmer's responsibility, like every other `ptr<T>` write. A `var` parameter is always a real copy, because the callee may modify it.
+**A `val` parameter is a copy in meaning, not necessarily in machine code.** A value type of up to four machine words, or up to four floats, travels in registers. So does a `simd` value of up to four vector registers. For a larger one — a big `value class`, an `array<T>[N]` — the compiler passes a pointer to the caller's storage instead of copying it. Nothing can observe the difference: the callee cannot write a `val` parameter, and the caller is suspended for the duration of the call. The one exception is raw-pointer aliasing — writing, through a `ptr<T>`, to storage that was passed as a `val` parameter of the same call is the programmer's responsibility, like every other `ptr<T>` write. A `var` parameter is always a real copy, because the callee may modify it.
 
 Copy is allowed only when `T` is copyable: primitives, `value class`, `data class` without `own` fields, `enum` without `own` payloads, `array` of copyable elements, `ptr<T>` (copies the address), `slice<T>` and `str` (copy the view words — the source must still outlive the view). An `own str` that is passed to a `str` parameter is viewed, not copied or moved.
 

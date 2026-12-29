@@ -152,7 +152,7 @@ Section 2 is the commitment. Every new spec document states which rules it relie
 
 | # | Gap | Who needs it |
 | - | --- | ------------ |
-| P1 | **SIMD** — portable vector types plus per-target intrinsics behind `when` | Engines, browsers, codecs, trading analytics |
+| P1 | **SIMD** — `simd<T>[N]`, one portable type for every CPU, with `asm` behind `when` for special instructions (`spec/core/types.md` §5a) | Engines, browsers, codecs, trading analytics |
 | P2 | **Allocator-aware collections and `new`** — an arena per frame, request, or message | Game engines, trading gateways, compilers |
 | P3 | **Fallible element access** — `xs.at(i): T ?` beside panicking `xs[i]`, for indices from untrusted input | Backend services, parsers |
 | P4 | **Profile-guided and whole-program optimization** in the toolchain (`spec/tools/package-manager.md` §4.7) | Every hot path |

@@ -30,11 +30,11 @@ All fields are resolved at compile time to string or integer constants. Because 
 
 ### 1.1 Custom Flags
 
-Custom flags are declared by a target in the manifest, `flags = ["ENABLE_SIMD"]` (`tools/package-manager.md` §4.2), and accessed via `target.flag`:
+Custom flags are declared by a target in the manifest, `flags = ["ENABLE_TRACING"]` (`tools/package-manager.md` §4.2), and accessed via `target.flag`:
 
 ```bestie
-when (target.flag("ENABLE_SIMD")) {
-    // SIMD path — compiled only when the flag is set
+when (target.flag("ENABLE_TRACING")) {
+    // tracing code — compiled only when the flag is set
 }
 ```
 
@@ -52,9 +52,24 @@ when (target.has("avx2")) {
 }
 ```
 
-* The names are those of the CPU makers, in lower case: `"sse4.2"`, `"popcnt"`, `"avx2"`, `"bmi2"`, `"aes"`, `"neon"`, `"lse"`.
+* The names are those of the CPU makers, in lower case: `"sse4.2"`, `"popcnt"`, `"avx2"`, `"fma"`, `"bmi2"`, `"aes"`, `"neon"`, `"lse"`.
 * A feature of another architecture is `false`. A name that no architecture has is a compile-time error, because it is a typing mistake.
 * It is a constant like the fields above, and not a test of the machine that runs the program.
+
+### 1.3 Vector Width
+
+`target.lanes<T>()` is the number of elements of type `T` in one vector register of the target. It is a compile-time constant, made for the length of a `simd<T>[N]` (`types.md` §5a):
+
+| `cpu` | Register | `lanes<byte>()` | `lanes<float32>()` | `lanes<float64>()` |
+| ----- | -------- | --------------- | ------------------ | ------------------ |
+| `x86-64`, `x86-64-v2` | 16 bytes | 16 | 4 | 2 |
+| `x86-64-v3` | 32 bytes | 32 | 8 | 4 |
+| `x86-64-v4` | 64 bytes | 64 | 16 | 8 |
+| `armv8-a` and later | 16 bytes | 16 | 4 | 2 |
+| No vector registers, or `simd-registers = false` | — | 1 | 1 | 1 |
+
+* `T` is a number type that a `simd` may hold. `bool` is a compile-time error, since a mask has the length of what was compared.
+* On CPUs whose registers may have different widths, as with ARM's SVE and RISC-V's V, it is the width that every CPU allowed by `cpu` has.
 
 ---
 

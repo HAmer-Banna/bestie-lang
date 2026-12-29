@@ -47,7 +47,7 @@ Bestie includes these primitive numeric families:
 | Signed integers | `int8`, `int16`, `int32`, `int64`, `int128`, `int` |
 | Unsigned integers | `uint8`, `uint16`, `uint32`, `uint64`, `uint128`, `uint` |
 | Byte alias | `byte` (`uint8`) |
-| Floating point | `float16`, `float32`, `float64`, `float` |
+| Floating point | `float16`, `float32`, `float64`, `float`; `bfloat16` for storage only (§2.4) |
 
 `int` and `uint` are pointer-sized; `float` is the target's natural float, `float64` on every current mainstream target (`lang.md` §5.1). There are no width modifiers such as `long` or `short` — every other name states its width.
 
@@ -263,7 +263,24 @@ Half precision halves the memory and bandwidth of `float32` where 11 bits of pre
 * Conversions follow §2.1: `float16` → `float32` / `float64` is exact; the other direction rounds to the nearest value, as `float64` → `float32` does.
 * At the C boundary, `float16` is `_Float16` (`api/foreign.md` §5.1).
 
-`bfloat16`, the truncated-`float32` format used in training, is not a core type yet; it belongs with portable SIMD (`vision.md` P1). There is no `float128` or 80-bit float: few targets compute them in hardware, so arbitrary precision is a third-party package's job and exact decimals are `Decimal64` / `Decimal128` in `bestie.lib.math` (`lib/math.md` §4b), and C's `long double` exists only at the boundary (`api/foreign.md` §5.4).
+#### `bfloat16`
+
+The upper half of a `float32`: the same range, with 8 bits of precision instead of 24. Machine-learning models are stored in it. **It is a format for storing numbers, not for computing with them.**
+
+```bestie
+fun <const N: int> scaled(weights: simd<bfloat16>[N], k: float32): simd<bfloat16>[N] =
+    (weights.toFloat32() * k).toBFloat16()
+```
+
+* 2 bytes, aligned to 2.
+* `x.toFloat32()` is exact. `y.toBFloat16()` on a `float32` gives the nearest value, and a tie goes to the even one. Both exist on `simd` too (§5a.5), and `as` spells the same conversions. Any other type goes through `float32`.
+* It has no operators, not even `==`, and no constants. Apart from the conversion, it has only `toStr()`. A constant is written `1.5 as bfloat16`.
+* The CPUs' own `bfloat16` dot products round by rules of their own, so the compiler never uses them. They are available through `asm`.
+* At the C boundary, `bfloat16` is `__bf16` (`api/foreign.md` §5.1).
+
+#### Wider Floats
+
+There is no `float128` or 80-bit float: few targets compute them in hardware, so arbitrary precision is a third-party package's job and exact decimals are `Decimal64` / `Decimal128` in `bestie.lib.math` (`lib/math.md` §4b), and C's `long double` exists only at the boundary (`api/foreign.md` §5.4).
 
 ---
 
@@ -814,6 +831,145 @@ This is C's `const int a[3]` for a `val`, and a true compile-time table for a `c
 
 ---
 
+## 5a. `simd<T>[N]`
+
+`simd<T>[N]` holds `N` elements of `T`, like `array<T>[N]`, and **computes on all of them at once** with the vector instructions of the CPU. It is for loops that the compiler cannot turn into vector code by itself, because it would have to change the result or guess what is meant (`compiler/backend.md` §5).
+
+```bestie
+val a: simd<float32>[4] = {1.0, 2.0, 3.0, 4.0}
+val b = a * 2.0 + a              // {3.0, 6.0, 9.0, 12.0}
+b.sum()                          // 30.0
+```
+
+### 5a.1 Elements, Length, and Memory
+
+* `T` is an integer type of up to 64 bits, `float16`, `float32`, `float64`, `bfloat16` (§2.4), or `bool`. `byte`, `int`, `uint`, and `float` are the types they stand for.
+* `N` is a power of two from 1 to 64 and part of the type. It may be a value parameter: `fun <const N: int> f(v: simd<float32>[N])`.
+* **`N` need not match the CPU.** A `simd<float32>[16]` is one register with AVX-512, two with AVX2, and four with SSE or NEON. A CPU without vector instructions computes the elements one by one. The program is the same everywhere.
+* It is a value type. It is copied on assignment, and a `val` freezes every element. It may be a field, an array element, or a `const`.
+* **In memory it is an `array<T>[N]`:** the same bytes, size, and alignment. So it adds no padding to an object, and `p.cast<simd<float32>[8]>().val` reads eight neighbouring `float32` values through a `ptr<float32>`. In calls it travels in vector registers (`exceptions.md` §3.6).
+
+**The width of the target** is `target.lanes<T>()` (`constants.md` §1.3), a compile-time constant: how many `T` fit in one vector register. Use it as `N` where a loop should use what the CPU has.
+
+### 5a.2 Making One, Loading, and Storing
+
+| Form | Meaning |
+| ---- | ------- |
+| `simd<T>[N] = {v1, ..., vN}` | A literal with exactly `N` values |
+| `simd<T>[N].fill(v)` | Every element is `v` |
+| `simd<T>[N].from(f)` | Element `i` is `f(i)` |
+| `simd<T>[N].load(xs, at)` | The `N` elements of a `slice<T>` from index `at`. **Panics** if they are not all there |
+| `simd<T>[N].loadPart(xs, at)` | The same, with zero, or `false`, for each element after the end of `xs`. **Panics** if `at` is not in `0..=xs.length` |
+| `v.store(to, at)` | Writes all elements to a `slice<var T>`. **Panics** if they do not fit |
+| `v.storePart(to, at)` | Writes the elements that fit. **Panics** if `at` is not in `0..=to.length` |
+| `v[i]`, `v[i] = x` | One element. Slower than working on all of them |
+| `v.toArray()` | An `array<T>[N]` |
+
+A load or store makes one bounds check for all its elements, and the compiler takes it out of a loop like any other (`compiler/codegen-advantages.md` §2.7). The address needs no special alignment.
+
+**`loadPart` and `storePart` handle the end of the data**, so a loop needs no second version for the elements that are left:
+
+```bestie
+fun dot(a: slice<float32>, b: slice<float32>): float32 {
+    if (a.length != b.length) { panic("lengths differ") }
+    const W: int = target.lanes<float32>()
+    var acc = simd<float32>[W].fill(0.0)
+    for (i = 0; i < a.length; i += W) {
+        acc += simd<float32>[W].loadPart(a, i) * simd<float32>[W].loadPart(b, i)
+    }
+    return acc.sum()
+}
+```
+
+The compiler splits such a loop. All rounds but the last use full loads.
+
+A single element is not a place: `v[i].address()` is a compile-time error, because `v` is normally in a register. `for (x in v)` is not allowed either. Use `v.toArray()` for both.
+
+### 5a.3 Operators
+
+| Operators | Elements | Result |
+| --------- | -------- | ------ |
+| `+` `-` `*`, unary `-` | Numbers | Element by element |
+| `/` | Floats | Element by element |
+| `+%` `-%` `*%` · `+\|` `-\|` `*\|` · `+!` `-!` `*!` | Integers | As for one number (`lang.md` §22.3) |
+| `&` `\|` `^` `~` | Integers and `bool` | Element by element |
+| `<<` `>>` | Integers | The count is one integer for all elements, or a `simd` of the same type |
+| `==` `!=` | All but `bfloat16` | **One** `bool`, as for an array: are all elements equal? |
+
+* **Each element follows the rules of a single number:** rounding, overflow by build mode (`lang.md` §22.2), and the panic for a shift count out of range. In `debug` and `safe`, `+` traps when any element overflows. Where wrapping is meant, `+%` says so and costs one instruction in every mode.
+* **One number may stand for all.** Either operand of a binary operator may be a plain `T`, which is then used for every element: `v * 2.0`, `1.0 - v`. The method arguments below called `b` accept it too. There is no other implicit conversion, and both operands otherwise have the same `T` and `N`.
+* **Integer `/` and `%` are compile-time errors.** CPUs generally have no vector instruction for them, and a division that is secretly done element by element would hide its cost. Shift, multiply, or use `toArray()`.
+* The compound assignments `+=`, `&=`, and the rest exist wherever the operator does.
+
+### 5a.4 Comparing and Choosing
+
+A comparison of each element has a name, because `<` and `==` give one `bool` everywhere in Bestie. `a < b` on two `simd` values is a compile-time error that names `less`.
+
+| Method | Result |
+| ------ | ------ |
+| `a.less(b)` · `a.lessEqual(b)` · `a.greater(b)` · `a.greaterEqual(b)` | `simd<bool>[N]` |
+| `a.matches(b)` | `simd<bool>[N]`: which elements are equal? |
+
+The first four are for numbers, and `matches` is for `bool` as well. As with the operators, `bfloat16` has none of them.
+
+The result, a **mask**, is an ordinary `simd<bool>[N]`. It combines with `&`, `|`, `^`, and `~`, and has methods of its own:
+
+| Method on `simd<bool>[N]` | Result |
+| ------------------------- | ------ |
+| `m.select(x, y)` | A `simd<T>[N]` with the element of `x` where `m` is true and of `y` where it is false. Both are computed. One of them may be a single number |
+| `m.any()` · `m.all()` | `bool` |
+| `m.countTrue()` | `int` |
+| `m.firstTrue()` | `int ?`: the index of the first true element |
+| `m.toBits()` | `uint64`: bit `i` is element `i` |
+
+```bestie
+fun indexOf(text: slice<byte>, wanted: byte): int ? {
+    const W: int = target.lanes<byte>()
+    for (i = 0; i < text.length; i += W) {
+        val hits = simd<byte>[W].loadPart(text, i).matches(wanted)
+        if (val n = hits.firstTrue()) {
+            // elements after the end are zero, and may match a zero byte
+            return if (i + n < text.length) i + n else absent
+        }
+    }
+    return absent
+}
+```
+
+In a register, a mask has whatever form the CPU uses. In memory it is `N` bytes, like an `array<bool>[N]`. Floats compare by IEEE 754, as single ones do (§2.4), so a NaN matches nothing.
+
+### 5a.5 Converting and Rearranging
+
+| Method | Result |
+| ------ | ------ |
+| `v.toFloat32()`, `v.toInt64()`, and the rest of §2.1 | The same `N` with other elements. Where a single number would give `T ! RangeError`, this gives `simd<T>[N] ! RangeError`, an error if any element does not fit |
+| `v.truncateTo<T>()` | The low bits of each element |
+| `v.bitsAs<U>()` | The same bytes, in memory order, with elements of type `U`: a `simd<byte>[16]` becomes a `simd<uint32>[4]`. Not from or to `bool` |
+| `v.shuffle({3, 2, 1, 0})` | The elements at these positions, in this order. The positions are constants, and their number is the new `N` |
+| `a.shuffle(b, {0, 4, 1, 5})` | The same, from two vectors: positions from `N` on mean `b` |
+| `table.lookup(index)` | `table` is a `simd<byte>[M]` and `index` a `simd<byte>[N]`. Gives a `simd<byte>[N]`: for each index the byte of `table` there, or 0 if the index is not below `M` |
+
+A position out of range in `shuffle` is a compile-time error. `lookup` is the operation behind fast parsers and text codecs. It is a few instructions on ARM64 and from `x86-64-v2` on, and works byte by byte below that.
+
+### 5a.6 One Order, One Result
+
+**`v.sum()` adds in a fixed order:** the upper half to the lower half, element by element, until one element is left. For four elements that is `(v[0] + v[2]) + (v[1] + v[3])`. Integers overflow as with `+`.
+
+* **With a fixed `N`, a program gives the same bits on every CPU**, whether `N` elements are one register or eight.
+* **With `N = target.lanes<T>()`, a sum of floats may differ between CPU levels**, because another number of partial sums is rounded in another order. That is the one place where a result depends on the target, and the program asks for it by name. Use a fixed `N`, such as 8, where results must agree.
+* Nothing is fused: `a * b + c` rounds twice, as for single numbers.
+
+`min`, `max`, `abs`, `sqrt`, `fma`, and other functions on each element are extensions in `bestie.lib.math` (`lib/math.md` §4a.5), for the reason given in §2.7.
+
+### 5a.7 What Is Not in Core
+
+* **CPU-specific instructions.** There is no list of them to learn. `asm` takes `simd` operands (`freestanding.md` §4.1), inside `when (target.has("aes"))`.
+* **A choice of the CPU level at run time.** The `cpu` setting holds for the whole program (`tools/package-manager.md` §4.2).
+* **Passing one to C.** The C types differ for each CPU and calling convention. Pass a pointer (`api/foreign.md` §5.1).
+* **Kernels.** With `simd-registers = false`, a `simd` type is a compile-time error (`freestanding.md` §10.2). `target.lanes<T>()` is 1 there, so a library can choose with `when`.
+
+---
+
 ## 6. `slice<T>`
 
 `slice<T>` is a built-in **borrowed view** over a contiguous run of elements. It is the result of slicing an `array<T>` (or, in `lib`, an array-backed `List<T>`), and a `slice<byte>` is the result of slicing a `str`.
@@ -1314,9 +1470,10 @@ Bestie's core type surface is intentionally compact:
 
 * Primitive numeric values behave like zero-cost value classes
 * `bool`, `char`, and `str` expose explicit core operations only
-* `tuple`, `array<T>`, `slice<T>`, `range<T>`, `T ?`, and `T ! E` are first-class core forms, each with exactly one spelling
+* `tuple`, `array<T>`, `simd<T>`, `slice<T>`, `range<T>`, `T ?`, and `T ! E` are first-class core forms, each with exactly one spelling
 * `void` is a zero-byte type with one value. A plain `<T>` accepts it; a `ptr<T>` or other storage of `T` in the declaration, an `impl` or `ext` constraint, or `stored T` refuses it. There is no `ptr<void>` (§8.5)
 * `array<T>[N]` is a C array: static length in the type, always fully initialized, flat row-major in every dimension, no decay to a pointer, and `arr.length` rather than `size()`
+* `simd<T>[N]` is an array that computes on all its elements at once. It has the layout of an array and the operators of its elements, and is the same program on every CPU (§5a)
 * Indexing is uniform: `[i]` panics out of bounds, `[-i]` counts from the end, `[lo..hi]` slices — the same on `array<T>`, `str`, and (in lib) array-backed `List<T>`
 * `slice<T>` is a borrowed, zero-copy view and the way to pass any-length data; owned copies are explicit (`.toList()` via `bestie.lib.collections`, or `copyFrom` into an array)
 * Conversions are explicit, and one that can lose the value gives `T ! RangeError`. `truncateTo<T>()` keeps the low bits (§2.1)

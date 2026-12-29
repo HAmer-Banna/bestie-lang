@@ -142,9 +142,20 @@ It covers whole numbers of every width, conversions between widths, comparisons,
 
 **A sum of floats is not vectorized automatically.** Adding in another order rounds differently, and the result would then depend on the width of the CPU's vectors. Bestie promises that it does not. The same goes for replacing `a * b + c` by one fused operation. Element-by-element work, such as `c[i] = a[i] * b[i]`, has no such problem and is vectorized.
 
-C compilers do it only when they are told to ignore the rules, for the whole program (`-ffast-math`). Bestie will let the program say it in the place where it is meant, with SIMD types (`vision.md` P1).
+C compilers do it only when they are told to ignore the rules, for the whole program (`-ffast-math`). In Bestie, the program says it in the place where it is meant, with `simd<T>[N]` (`spec/core/types.md` §5a), whose `sum()` has a fixed order.
 
-### 5.3 Freestanding Targets
+### 5.3 `simd` Values
+
+A `simd<T>[N]` (`spec/core/types.md` §5a) is not vectorized: it already says what to do. The backend has to translate it well:
+
+* A value larger than a register is split into several. One smaller than a register uses a part of it, and the rest is never visible.
+* An operation the CPU level does not have becomes the shortest sequence that gives the same bits. Only when there is none is it done element by element.
+* **A mask** is in a mask register with AVX-512 and in a vector register elsewhere. `m.any()`, `m.firstTrue()`, and `m.toBits()` use `movmsk` or `ptest` on x86-64 and a narrowing shift on ARM64.
+* `shuffle` uses the cheapest instruction for its positions, such as `unpcklps`, `zip1`, or `ext`, and a general one only as a last resort.
+* `x.max(low).min(high).truncateTo<T>()` becomes a saturating pack where the bounds are those of `T`.
+* **A loop with `loadPart` or `storePart`** is split like one with bounds checks (`codegen-advantages.md` §2.7). Every round but the last uses plain loads and stores. The last one uses a masked load where the CPU has one, and otherwise reads only the bytes that exist.
+
+### 5.4 Freestanding Targets
 
 With `simd-registers = false`, no vector register is used for anything (`spec/core/freestanding.md` §10.2).
 
@@ -191,6 +202,8 @@ fun addAll(xs: slice<var int32>, k: int32) {
     for (i in 0..xs.length) { xs[i] += k }
 }
 ```
+
+`dot` and `indexOf` from `spec/core/types.md` §5a are tests too: their main loops have full loads and no call.
 
 A test names a property, such as "no call", "no load of the length in the loop", "no allocation", or "at most 6 instructions", and not the exact text, so that a better result does not fail. **Every claim in `codegen-advantages.md` that is an obligation or a guarantee has at least one such test**, and so has every row in §4.3.
 

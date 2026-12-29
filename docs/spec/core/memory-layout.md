@@ -174,6 +174,8 @@ Objects that live and die in one function are in `memory.md` §12.
 
 ### 5.2 Arrays
 
+A `simd<T>[N]` is laid out like an `array<T>[N]`, with the alignment of `T` and not of a vector register (`types.md` §5a.1).
+
 In `array<Sample>`, each element still takes `strideOf(Sample)` = 16 bytes. An array's elements must be uniformly aligned, so tail padding cannot be shared there.
 
 ---

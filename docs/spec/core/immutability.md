@@ -269,6 +269,7 @@ frozen.add(3)                        // ❌ 'add' is not available
 | `enum` | enum | ❌ none | ✅ | no-op | ✅ |
 | `value class` | value class | fields only | ✅ freezes all fields | no-op | ✅ |
 | `array<T>[N]` | core value type | ✅ elements (`var`) | ✅ freezes all elements | n/a — `val` is enough | ✅ literal only |
+| `simd<T>[N]` | core value type | ✅ elements (`var`) | ✅ freezes all elements | n/a — `val` is enough | ✅ |
 | `slice<T>` | core view | ❌ (`slice<var T>` ✅) | ✅ | n/a — use `slice<T>` | ❌ |
 | `class` / `open` / `abstract` | class | ✅ | ❌ reference only | ✅ `immutable class` | ✅ made by a `@pure` constructor |
 | `List<T>` `Set<T>` `Map<K,V>` | lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ✅ literal only |
