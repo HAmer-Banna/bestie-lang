@@ -216,7 +216,7 @@ Bestie uses a **static, language-aware linker**.
 ### Key Characteristics
 
 * Symbol resolution at build time
-* Explicit exports via `bestie.mod`
+* Explicit exports via `module.toml`
 * No runtime symbol discovery
 * Stable ABI boundaries
 
@@ -227,7 +227,7 @@ The linker understands:
 * Protocol dispatch tables
 * Open vs closed class layouts
 
-This is **not** a raw C linker pipeline.
+This is **not** a raw C linker pipeline. The Bestie linker combines all Bestie code first. The target's platform linker then adds C objects and system libraries and applies a linker script, where there are any (`spec/tools/package-manager.md` §6.1).
 
 ---
 

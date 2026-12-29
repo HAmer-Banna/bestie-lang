@@ -293,7 +293,7 @@ A panic represents a **violated invariant**. The program cannot recover meaningf
 | `release`  | Terminate immediately (minimal overhead)  |
 | `safe`     | Trap with message (release speed + checks)|
 
-Build mode is selected by the toolchain; see `core/lang.md` §22.2.
+Build mode is selected by the toolchain; see `core/lang.md` §22.2. How much a panic reports before it ends the program is the profile's `panic-info` setting: by default the message and location in `debug` and `safe`, and the location alone in `release` (`tools/package-manager.md` §4.7).
 
 On a **freestanding** target there is no process to terminate: a panic calls the program's `@panicHandler`, which every freestanding program must provide (`freestanding.md` §3.3). A hosted program may provide one too, to record a crash before it ends. In no case does a panic unwind — Bestie emits no unwind tables (`freestanding.md` §10.4).
 

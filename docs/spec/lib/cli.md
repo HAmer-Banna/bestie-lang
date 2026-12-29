@@ -47,7 +47,7 @@ bestie.lib.cli
 ## 4. A Complete Program
 
 ```bestie
-import bestie.lib.cli.*
+import bestie.lib.cli
 import bestie.api.io.println
 import bestie.api.os.exit
 

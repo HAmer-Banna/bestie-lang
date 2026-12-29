@@ -129,7 +129,7 @@ Rules:
 * The handler returns `never`: it halts, resets the machine, or loops. There is nowhere to return to.
 * A panic inside the handler does not recurse — it executes the target's trap instruction.
 * A hosted program may also declare a `@panicHandler`, which runs instead of the default printer — for example to write a crash record before the process ends. The process still ends.
-* What `PanicInfo` carries is a profile setting, `panic-info = "full" | "location" | "none"` (`package-manager.md` §4.6). `"none"` removes every panic message and file name from the binary — on a 64 KB microcontroller the strings of bounds-check panics are not free.
+* What `PanicInfo` carries is a profile setting, `panic-info = "full" | "location" | "none"` (`package-manager.md` §4.7). `"none"` removes every panic message and file name from the binary — on a 64 KB microcontroller the strings of bounds-check panics are not free.
 
 ### 3.4 Global Allocator
 
@@ -266,7 +266,7 @@ when (target.arch == "riscv64") {
 }
 ```
 
-Larger assembly lives in `.S` files compiled with the project (`tools/package-manager.md` §4.5). Symbols cross in both directions through `export(c)` and `foreign` declarations.
+Larger assembly lives in `.S` files compiled with the project (`tools/package-manager.md` §4.6). Symbols cross in both directions through `export(c)` and `foreign` declarations.
 
 ---
 
@@ -483,7 +483,7 @@ cr1.wordLength = 1
 uart.write(CR1, cr1)              // one 32-bit device write
 ```
 
-Mapping C bit-fields from a header is the job of the binding generator (`vision.md` C1–C2): it computes the target ABI's bit positions and emits a `bitfield` that states them.
+Mapping C bit-fields from a header is the job of `bestie bind` (`tools/tools.md` §9): it computes the target ABI's bit positions and emits a `bitfield` that states them.
 
 ---
 
@@ -574,7 +574,7 @@ On x86-64, the System V ABI lets a leaf function use 128 bytes below the stack p
 
 **Bestie never unwinds.** A panic terminates or calls the panic handler (§3.3); there are no exceptions, no `catch` of a panic, and no destructors run during a panic (`exceptions.md` §4). The compiler therefore emits **no unwind tables** for control flow on any target, in any mode — there is no personality routine, no `.eh_frame` dependency, and no size cost for an unwinding mechanism Bestie does not have.
 
-Frame information for debuggers and crash backtraces is debug information, controlled by `debug-info` and removed by `strip` (`package-manager.md` §4.6). It never affects code generation.
+Frame information for debuggers and crash backtraces is debug information, controlled by `debug-info` and removed by `strip` (`package-manager.md` §4.7). It never affects code generation.
 
 ### 10.5 Compiler Support Routines
 
@@ -674,7 +674,6 @@ stack-size    = 4096
 stack-check   = "strict"
 
 [profile.release]
-mode       = "release"
 opt        = "size"
 panic-info = "none"
 ```

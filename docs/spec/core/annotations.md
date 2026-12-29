@@ -167,7 +167,7 @@ public class Arena { ... }
 | `reason` | yes | Why it is going away. May be given positionally as the first argument |
 | `replacement` | no | The symbol to use instead; tooling offers it as a fix |
 | `since` | no | Layer version in which deprecation began |
-| `removedIn` | no | Layer version in which the symbol will cease to exist |
+| `removedIn` | no | Layer version from which the symbol no longer exists, for projects that declare that version or a later one (`platform.md` §6) |
 
 Behavior:
 

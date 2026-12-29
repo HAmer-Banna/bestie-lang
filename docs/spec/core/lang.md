@@ -1214,7 +1214,7 @@ error: StartupError.PortInUse
 
 * A `main` that returns normally ends with exit code `0`. Threads that are still running end with the process
 * To end with another code, call `exit(code)` (`api/os.md`)
-* Only the names of the errors `main` can return are kept in the binary, and `panic-info = "none"` (`tools/package-manager.md` §4.6) removes those too
+* Only the names of the errors `main` can return are kept in the binary, and `panic-info = "none"` (`tools/package-manager.md` §4.7) removes those too
 * `main` is the sole entry point — no `static void main` ceremony
 * `main` executes on the process entry OS thread with `thread` semantics
 
@@ -1792,7 +1792,7 @@ val y = x + 1   // release:     y = -128
                 // debug, safe: runtime trap
 ```
 
-Build mode is one of `debug`, `release`, or `safe` (`exceptions.md` §4.2). Core defines what each mode means; the toolchain decides which one is active for a given build — see `tools` and `modules-and-packaging.md` §3.2 for how a project selects it. No per-expression overhead in release.
+Build mode is one of `debug`, `release`, or `safe` (`exceptions.md` §4.2). Core defines what each mode means; the toolchain decides which one is active for a given build — see `tools/package-manager.md` §4.7 for how a project selects it. No per-expression overhead in release.
 
 ### 22.3 Explicit Overflow Operators
 

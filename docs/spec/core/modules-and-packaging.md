@@ -5,7 +5,7 @@ This document defines **how Bestie code is organized, compiled, exported, import
 Bestie uses a **strict three-layer structural model**:
 
 1. **Source files** (`.bst`) — code
-2. **Modules** (`.mod` / `module.toml`) — architecture
+2. **Modules** (`module.toml`) — architecture
 3. **Projects** (`bestie-project.toml`) — build units
 
 Each layer has a **single, non-overlapping responsibility**.
@@ -51,8 +51,10 @@ Properties:
 Example:
 
 ```bestie
-fun main(): void {
-    print("hello")
+import bestie.api.io.println
+
+fun main() {
+    println("hello")
 }
 ```
 
@@ -68,18 +70,17 @@ bestie run hello.bst
 
 In this mode:
 
-* Core language is available
-* Lib is available
-* No `api` is implicitly available
-* No external dependencies are allowed
+* Core, lib, and api are available. Lib and api are imported by the file, as everywhere, so nothing is available that the file does not name
+* The file is the whole program: it cannot import another file, and it has no dependencies
+* The installed toolchain is used, because there is no manifest to select one
 
 This supports:
 
 * Scripts
 * Experiments
-* REPL usage
-* Serverless handlers
 * One-off utilities
+
+When a program needs a second file or a dependency, `bestie init` turns it into a project. The source stays as it is.
 
 ---
 
@@ -157,23 +158,21 @@ A module:
 
 ### 4.2 Module Descriptor
 
-Modules are defined using a module descriptor (`.mod` or `module.toml`).
-The file format is tooling-defined; **the semantics are fixed**.
+A module is defined by its **module descriptor**, a file named `module.toml`. `bestie` finds every descriptor under the project's `src/` (`tools/package-manager.md` §4.5).
 
 Canonical example:
 
 ```toml
 name = "orders"
-version = "1.0.0"
 
 sources = [
   "src/orders/**",
-  "src/shared/money.bst"
+  "src/shared/rounding.bst"
 ]
 
 depends = [
-  "ledger",
-  "payments"
+  "payments",              # a module of this project
+  "acme/money:ledger"      # the module `ledger` of the project acme/money
 ]
 
 exports = [
@@ -185,6 +184,9 @@ exports = [
 Rules:
 
 * Module names are unique within a project
+* `sources` are paths from the project's root. Without `sources`, the module owns every `.bst` file in the folder of its descriptor and below, except in folders that have a descriptor of their own
+* A module has no version. The project is what is versioned (§3.2)
+* A project without any descriptor is one module (`tools/package-manager.md` §4.5)
 * Dependencies must form a DAG
 * Transitive dependencies are allowed but never re-exported
 
@@ -311,13 +313,20 @@ The following can never be exported:
 
 Modules declare dependencies in their module descriptor.
 
-If a module declares:
-
 ```toml
-depends = ["net"]
+depends = [
+  "net",                                           # a module of this project
+  "acme/web:web",                                  # a module of another project
+  { module = "other/web:web", as = "otherweb" },   # the same, under another name
+]
 ```
 
-Then code inside the module may import exported symbols from `net`.
+Code inside the module may then import the exported symbols of these modules.
+
+* **A module of another project is named with its project**, `owner/project:module`. The project must be in the manifest's `[dependencies]`, and the module must be one of its `library` target's `modules` (`tools/package-manager.md` §4.2). So the descriptor shows whose code is used, and two projects may both have a module called `web`.
+* **Imports use the module's name alone:** `import web`, `import web.Router`. Source files stay free of owners and versions.
+* **Two modules with the same name in one `depends` are a compile-time error.** `as` gives one of them another name, for this module only.
+* The modules of `bestie.lib` and `bestie.api` come with the toolchain and are never listed.
 
 ---
 
@@ -325,7 +334,7 @@ Then code inside the module may import exported symbols from `net`.
 
 Imports are **file-scoped**. Every `import` is an explicit declaration: the file may use only what it declares (plus the prelude in §9).
 
-Three declaration forms are allowed. All of them require a declared module dependency (§8.1). All of them import only `public` symbols listed in the providing module’s `exports`. None of them re-export.
+Three declaration forms are allowed. All of them require a declared module dependency (§8.1), except for `bestie.lib` and `bestie.api`. All of them import only `public` symbols listed in the providing module’s `exports`. None of them re-export.
 
 Wildcard imports (`import pkg.*`) are **not allowed**. They hide where a name comes from, collide silently across packages, and are unused anywhere in the language surface. Module and package declarations already cover “bring this API in” without `*`.
 
@@ -370,7 +379,7 @@ A package import does not dump names into file scope and does not recurse into s
 * Paths are fully qualified from a module or package root
 * No package aliasing (`import net.http.client as http` is illegal)
 * Symbol aliasing is allowed only for imported types and functions (`import net.http.client.HttpClient as Client`)
-* Module imports cannot be aliased
+* Module imports cannot be aliased in a source file. When two modules have the same name, the descriptor renames one for the whole module (§8.1)
 * If two import declarations introduce the same unqualified name into a file, it is a compile-time error — disambiguate with a symbol import and an alias, or with a package import
 * Importing a path that is not an exported symbol, a package, or a depended-upon module is a compile-time error
 
@@ -501,7 +510,7 @@ A Java `.jar` works because bytecode is portable and the JVM links it at run tim
 C++ shows what happens when a language ships binaries anyway: ABI breaks between compiler versions, and libraries pinned to one standard-library build. Bestie avoids it the way Rust, Go, and Zig do — **distribute source, cache compiled output locally**:
 
 * Every dependency is compiled by the consumer's toolchain, for the consumer's target, with the consumer's optimization settings.
-* Compiled modules are cached per (toolchain version, target, profile, source hash), so a dependency is compiled once per machine, not once per build.
+* Compiled modules are cached, so a dependency is compiled once per machine for the same settings, not once per build. The key covers everything that went into the output, including the interfaces of the modules it uses (`tools/package-manager.md` §6.1).
 * The cache is local and disposable. It is never published and never treated as an interface.
 
 The one stable binary interface Bestie offers is the C ABI, through `export(c)`. A team that must ship a closed-source component ships a `staticlib` or `dynlib` with a C header, exactly as it would from C.
@@ -512,7 +521,7 @@ The one stable binary interface Bestie offers is the C ABI, through `export(c)`.
 
 Properties:
 
-* Linking is deterministic — the same sources, lockfile, toolchain, target, and profile produce a bit-identical artifact
+* Linking is deterministic — the same sources, lockfile, toolchain, target, and profile produce the same Bestie code, bit for bit. What C code and system libraries add depends on the machine (`tools/package-manager.md` §6.2)
 * Dead code elimination is aggressive; unused exports are removed
 * No Bestie runtime library needs to be installed on the machine that runs the program
 
@@ -553,19 +562,7 @@ Optional compile-time metadata:
 
 ---
 
-## 15. REPL and Interactive Mode
-
-REPL operates in a **virtual module**:
-
-* No exports
-* No imports except core and lib
-* Incremental compilation
-
-REPL semantics match the language model.
-
----
-
-## 16. Design Rationale
+## 15. Design Rationale
 
 This system ensures:
 
@@ -578,7 +575,7 @@ This system ensures:
 
 ---
 
-## 17. Summary
+## 16. Summary
 
 * Source files are **code**
 * Modules are **architecture**

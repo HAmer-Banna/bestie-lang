@@ -250,7 +250,7 @@ Rules:
 * The integer types have the operators and conversions of their underlying type. `c.long` on Windows is `int32`-shaped; `labs(x).toInt64()` widens on every target.
 * **`c.longDouble` is storage only.** It crosses the boundary and converts with `toFloat64()` and `c.longDouble.fromFloat64(x)`; it has no arithmetic. Bestie has no 80-bit or 128-bit float (`core/types.md` §2.4), and a value computed at a precision that differs per target would break the rule that results do not depend on the target.
 * Fixed-width C types need nothing here: `int32_t`, `uint64_t`, `size_t`, `intptr_t`, `float`, and `double` map directly (§5.1). Prefer them in new C interfaces.
-* `bestie bind` (`vision.md` C1) maps every platform-dependent C type to its `c.` counterpart, so generated bindings are correct on every target by construction.
+* `bestie bind` (`tools/tools.md` §9) maps every platform-dependent C type to its `c.` counterpart, so generated bindings are correct on every target by construction.
 * These types exist only for the C boundary. Ordinary Bestie code uses the fixed-width types and `int` / `uint`.
 
 ---
@@ -345,7 +345,7 @@ if (val p = getenv(key[0].address())) {
 }
 ```
 
-**`null` is not a keyword, a type, a value, or a literal in Bestie.** It cannot appear anywhere in Bestie source code. Any C function that may return `NULL` must be declared with `ptr<T> ?` as its return type — the compiler rejects a bare `ptr<T>` return for known-nullable C functions. A declaration that says `ptr<T>` where C can produce `NULL` breaks the never-zero rule, as any wrong `foreign` type breaks the program; `bestie bind` (`vision.md` C1) declares every C pointer it cannot prove non-null as `ptr<T> ?`.
+**`null` is not a keyword, a type, a value, or a literal in Bestie.** It cannot appear anywhere in Bestie source code. Any C function that may return `NULL` must be declared with `ptr<T> ?` as its return type — the compiler rejects a bare `ptr<T>` return for known-nullable C functions. A declaration that says `ptr<T>` where C can produce `NULL` breaks the never-zero rule, as any wrong `foreign` type breaks the program; `bestie bind` (`tools/tools.md` §9) declares every C pointer it cannot prove non-null as `ptr<T> ?`.
 
 No implicit null propagation is possible because null does not exist to propagate.
 
@@ -497,7 +497,7 @@ Bestie does **not** reinterpret foreign errors. A C `errno` is not translated in
 
 ### 11.1 Link-Time — Declared by the Project
 
-A `foreign fun` declaration names a symbol, not a library. **Which library provides it is a build decision**, declared once in `bestie-project.toml` (`tools/package-manager.md` §4.5):
+A `foreign fun` declaration names a symbol, not a library. **Which library provides it is a build decision**, declared once in `bestie-project.toml` (`tools/package-manager.md` §4.6):
 
 ```toml
 [native]

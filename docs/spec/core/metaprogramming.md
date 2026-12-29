@@ -219,8 +219,8 @@ Generated source is placed in the module as if it were a file named `<module>/@g
 
 * **`bestie expand <file or declaration>`** prints the generated source for a file or a single declaration.
 * Compile errors inside generated code show the generated line and the user annotation that produced it.
-* `bestie build` writes the generated files under `build/generated/`, so debuggers and editors open them like any other source.
-* Generated code is not committed. It is a deterministic function of committed code, cached like any other build output. (Explicit generators that read external input — a `.proto` file, an OpenAPI document — remain `bestie task` steps whose output is committed, `tools/package-manager.md` §4.7.)
+* `bestie build` writes the generated files under `out/<triple>/<profile>/generated/`, so debuggers and editors open them like any other source.
+* Generated code is not committed. It is a deterministic function of committed code, cached like any other build output. (Explicit generators that read external input — a `.proto` file, an OpenAPI document — remain `bestie task` steps whose output is committed, `tools/package-manager.md` §4.8.)
 
 ---
 

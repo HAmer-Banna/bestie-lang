@@ -30,7 +30,7 @@ All fields are resolved at compile time to string or integer constants. Because 
 
 ### 1.1 Custom Flags
 
-Custom flags are declared by the toolchain's build configuration and accessed via `target.flag`:
+Custom flags are declared by a target in the manifest, `flags = ["ENABLE_SIMD"]` (`tools/package-manager.md` §4.2), and accessed via `target.flag`:
 
 ```bestie
 when (target.flag("ENABLE_SIMD")) {

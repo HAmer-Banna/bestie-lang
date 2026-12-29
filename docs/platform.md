@@ -196,7 +196,7 @@ Provides **system-level and external interaction**.
 
 - Stable but allowed to evolve
 - Every type is PascalCase (`File`, `TcpSocket`, `MmioRegion<T>`), as in lib
-- Requires `import` and `bestie-project.toml`
+- Requires `import`
 - Imported via:
 
 ```
@@ -234,13 +234,15 @@ Testing is not a framework: it is `bestie.lib.test` in lib, because every packag
 
 Official tooling shipped with Bestie.
 
-- `bestiec` — compiler only: no fetching, no resolution
+- `bestiec` — compiler only: no fetching, no resolution (`tools/tools.md`)
 - `bestie` — project and package manager: `new`, `add`, `build`, `run`, `test`, `task`, `update`, `tree`, `publish` (`tools/package-manager.md`)
 - `bestie fmt` — formatter
-- `bestie dbg` — debugger
 - `bestie doc` — documentation generator
-- `bestie lint` — static analyzer
+- `bestie dbg` — debugger
 - `bestie heap` — memory inspector
+- `bestie lsp` — language server for editors
+- `bestie expand` — shows the source that processors generated
+- `bestie bind` — writes `foreign` declarations from C headers
 
 Tools evolve independently from the core language.
 
@@ -248,26 +250,25 @@ Tools evolve independently from the core language.
 
 ## 6. Versioning Scheme
 
-```
-Bestie v<lang>.<compiler>.<lib>.<api>
-```
+A toolchain has **one version**, `MAJOR.MINOR.PATCH`. It covers the language, the compiler, lib, and api, which are released and tested together:
 
-- `lang` — core language version
-- `compiler` — compiler implementation
-- `lib` — library version
-- `api` — API version
+- **MAJOR** increases only when **core semantics change**
+- **MINOR** adds to any layer, and may retire what lib or api announced with `removedIn`. A project that declares an older version still compiles, so a new toolchain never breaks a dependency that has not caught up. The retired code itself goes with the next MAJOR
+- **PATCH** fixes mistakes and adds nothing
 
-Major version increases only when **core semantics change**.
+Each layer also has a version of its own, which changes only when that layer does. `@since` and `@deprecated` use it. `bestie --version` prints them:
+
+```text
+bestie 1.4.2 (lang 1.0, lib 1.4, api 1.3)
+```
 
 ### Enforcement
 
-Version numbers are a compiler-checked contract, not documentation. A project declares the floor it targets:
+Version numbers are a compiler-checked contract, not documentation. A project declares the oldest toolchain it works with, and that fixes the version of every layer (`tools/package-manager.md` §4.1):
 
 ```toml
-[requirements]
-lang = "1.0"
-api  = "2.4"
-lib  = "1.2"
+[project]
+bestie = "1.2"
 ```
 
 Two annotations make that checkable (`core/annotations.md`):
@@ -297,52 +298,27 @@ Characteristics:
 - Dead code elimination
 - No runtime VM
 - No hidden metadata
-- Optional binary protection:
-  - Symbol stripping
-  - Control-flow obfuscation
-  - Module encryption
+- Symbols removed when the profile says `strip = true` (`tools/package-manager.md` §4.7)
 
 ---
 
-## 8. Compiler Discovery Ladder
+## 8. Single Files and Projects
 
-The compiler determines mode automatically.
+`bestie` builds one of two things:
 
-### Tier 1 — Standalone Mode
+| | A single file | A project |
+| - | ------------- | --------- |
+| Started with | `bestie run hello.bst` | `bestie build`, `bestie run`, in a directory with a `bestie-project.toml` |
+| Layers | core, lib, api | core, lib, api |
+| Other files and modules | No | Yes |
+| Dependencies | No | Yes |
+| Toolchain | The installed one | The one the manifest selects |
+| Targets | The host, or `--triple` with an OS | Any, freestanding ones included |
+| For | Scripts, experiments, small utilities | Everything else |
 
-Condition: No `bestie-project.toml`.
+The layers are the same in both, because every use of lib and api is an explicit `import` anyway. A program can therefore start as one file and become a project without a change to its source.
 
-Available:
-
-- Core language
-- Lib only
-
-Restrictions:
-
-- No api
-- No system-level access
-
-Purpose:
-
-- Freestanding experiments
-- Logic that only needs core + lib helpers
-
-A real kernel, driver, or firmware image is a **project** whose target has OS `none` — it needs a manifest for its entry point, linker script, and machine settings. See `core/freestanding.md`.
-
-Hello-world `println` and any talk to the OS require api (Tier 2).
-
----
-
-### Tier 2 — Project Mode
-
-Condition: `bestie-project.toml` present.
-
-Enables:
-
-- api
-- Dependency resolution
-
-Compiler validates version compatibility.
+A kernel, a driver, or a firmware image is always a project: it needs a manifest for its entry point, linker script, and machine settings (`core/freestanding.md`).
 
 ---
 
@@ -372,6 +348,7 @@ The full manifest format is `tools/package-manager.md` §4.
 All dependencies are resolved the same way, by `bestie` (`tools/package-manager.md` §5):
 
 * Minimal version selection — the highest minimum anyone asked for, never a silent upgrade
+* `[override]` in the root project corrects any part of the graph
 * Locked with content checksums in `bestie.lock`
 * Fetched as source, compiled by the consumer's toolchain, cached locally
 * DAG validated
@@ -389,8 +366,8 @@ All dependencies are resolved the same way, by `bestie` (`tools/package-manager.
 
 ### Build Steps
 
-1. Detect mode (Standalone / Project)
-2. Validate versions
+1. Read the manifest, if there is one (§8)
+2. Select the toolchain and check versions
 3. Resolve dependencies
 4. Compile & link
 5. Produce native binary
@@ -440,20 +417,3 @@ This separation ensures:
 * Long-term stability
 * Predictable performance
 * Ecosystem flexibility
-
----
-
-## Critical Enhancements Added
-
-These are **important architectural clarifications**, not cosmetic:
-
-1. Explicit **layering contract**
-2. Stability targets per layer (98 / 80 / 60)
-3. Clear **no-runtime-magic rule** for frameworks, with compile-time metaprogramming as the extension mechanism for everyone
-4. Deterministic binary model clarified
-5. Strict dependency direction defined
-6. Clear distinction between **core guarantees and package flexibility**
-7. Frameworks are packages, not a layer
-8. Removed ambiguous wording about “built-in vs import”
-9. Formalized discovery ladder
-10. Reinforced native + deterministic positioning

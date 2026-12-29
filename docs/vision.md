@@ -124,7 +124,7 @@ Bestie must be usable with **no operating system and no runtime**: firmware, boo
 
 **Already in the spec:**
 
-* A freestanding tier with core and lib only — no OS, no hosted I/O (`platform.md` §8)
+* Freestanding targets with core and lib only — no OS, no hosted I/O (`core/freestanding.md` §2)
 * No garbage collector, no hidden allocation, no object headers, sized deallocation (`memory-layout.md`)
 * `ptr<T>`, pointer arithmetic, casts, alignment queries, `@repr(C)` (`memory.md` §8)
 * Volatile, non-elidable MMIO and explicit barriers (`api/memory.md`)
@@ -184,16 +184,13 @@ Territory two lives or dies on backend productivity.
 
 Bestie enters the operating-system world, and existing C++ codebases, gradually. That only works if mixing is easy in both directions.
 
-**Already in the spec:** `foreign fun` with C type mapping and explicit ownership, `@repr(C)`, callbacks (`api/foreign.md`); `export(c)` with a generated C header; `staticlib` and `dynlib` targets; `[native]` linking; compiling C sources in the same build; run-time `openLibrary` (`modules-and-packaging.md` §13, `foreign.md` §11).
+**Already in the spec:** `foreign fun` with C type mapping and explicit ownership, `@repr(C)`, callbacks (`api/foreign.md`); `export(c)` with a generated C header; `staticlib` and `dynlib` targets; `[native]` linking; compiling C sources in the same build; run-time `openLibrary` (`modules-and-packaging.md` §13, `foreign.md` §11). `bestie bind` writes the declarations for a C header, with its enums, unions, bit-fields, and macro constants (`tools/tools.md` §9). Debug information is DWARF or PDB, so one debugger follows a call from Bestie into C and back (`tools/tools.md` §5).
 
 **Roadmap:**
 
 | # | Gap | Why |
 | - | --- | --- |
-| C1 | **`bestie bind`** — generate `foreign` declarations and `@repr(C)` types from C headers. Run explicitly, output committed, never at build time | Hand-writing bindings for a large C API does not scale |
-| C2 | C enums, unions, and macro constants in generated bindings (variadic calls are in `foreign.md` §4.1) | Common in real C headers |
 | C3 | **C++ sources in `native.compile`**, and generated `extern "C"` shims for C++ classes, plus a generated `.hpp` with RAII wrappers for Bestie exports | Incremental adoption inside C++ codebases |
-| C4 | **Mixed-language debugging** — DWARF/PDB that debuggers follow across the boundary | Adoption depends on tooling |
 | C5 | **Allocator boundary rules** — who frees memory that crosses, stated once | Bestie's sized allocator cannot free `malloc` memory, and vice versa |
 
 ### 3.5 Focus on the Home Territory
