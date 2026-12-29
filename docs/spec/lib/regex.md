@@ -14,7 +14,7 @@ It sits beside `bestie.lib.strings` (`strings.md`) and deliberately does not rep
 
 1. **Linear time, always.** Matching takes time proportional to the pattern size times the input length, for every pattern and every input. There is no backtracking engine, so there is no catastrophic backtracking and no ReDoS. A gateway can match a user-supplied pattern against a user-supplied body without a timeout. This rules out backreferences and lookaround (§3.3).
 2. **Compile once, at compile time when possible.** A pattern in a `const` is parsed, checked, and compiled to an automaton by the compiler. A bad pattern is a compile-time error, and the program carries the finished tables in read-only memory (§2.1). This is `vision.md` Rule 2: the convenience comes from the compiler.
-3. **Matches are views, not copies.** A match refers to the input it was found in. Getting the matched text allocates nothing (§4). Allocation happens only where new text or a list is built, and those calls say so in their name.
+3. **Matches are views, not copies.** A match refers to the input it was found in. Getting the matched text allocates nothing (§4). You own something new only where text or a list is built, and those calls say so in their name. A runtime `Regex` also keeps bounded memory of its own (§2.2).
 4. **One spelling per idea.** Flags are written inline in the pattern (`(?i)`). Replacement is a literal `str` or a lambda, never a template language with its own escape rules (§5). Regex operations are methods on `Regex`, never overloads of the `str` operations in `strings.md` (§7).
 5. **Freestanding.** The library uses no OS. A `const` regex matches with no allocator at all, so it works in a kernel or on a microcontroller.
 
@@ -36,6 +36,7 @@ const IDENT = Regex.compile("""[A-Za-z_][A-Za-z0-9_]*""")
 * A syntax error, or a feature outside §3, is a **compile-time error** at the declaration.
 * The pattern is compiled to a **full DFA** and stored in `.rodata`. Matching is a table walk with no allocation and no warm-up.
 * If the full DFA would exceed the compiler's size limit (the pattern is too large to precompute), the declaration is a compile-time error that names the limit. Make that pattern a runtime `Regex` instead (§2.2).
+* Finding the groups of a match needs working memory (§4.3). The compiler knows how much, so it is on the stack. A pattern that needs more than the compiler's limit is a compile-time error as well.
 * A `const` regex is immutable and may be shared across threads with no lock.
 
 Write patterns as raw strings (`"""…"""`, `lang.md` §3.1.6). Raw strings process no escapes and no interpolation, so `\d` reaches the regex engine as written, with no doubled backslashes.
@@ -63,17 +64,18 @@ A runtime `Regex` matches with a **lazy DFA**. It builds DFA states as the input
 ```bestie
 value class RegexLimits {
     val patternSize: int = 64 * 1024     // compiled program, in bytes
-    val cacheSize:   int = 2 * 1024 * 1024
+    val cacheSize:   int = 2 * 1024 * 1024     // DFA states and working memory (§4.3), in bytes
 }
 ```
 
-A pattern whose compiled program exceeds `patternSize` fails with `RegexError.TooLarge`. Set the limits low for patterns that come from untrusted input. When the cache fills, the engine clears it and continues. Matching slows down but stays correct and linear.
+A pattern whose compiled program exceeds `patternSize`, or whose working memory does not fit in `cacheSize`, fails with `RegexError.TooLarge`. Set the limits low for patterns that come from untrusted input. When the cache fills, the engine clears the states and continues. Matching slows down but stays correct and linear.
 
 **One runtime `Regex` may be used by many threads.** Compile it once and share its address:
 
 * Every matching method works through a `ptr<const Regex>`. Building states changes the cache and nothing that a caller can see.
 * Finding the next state is one atomic load, so threads that match input of a kind seen before do not wait for each other.
 * Building a new state takes a lock inside the `Regex`. This happens often at the start and rarely later. If a program matches very different input on many threads, give each thread its own `Regex`.
+* Threads that look for groups at the same time each use a working area of their own (§4.3).
 
 ### 2.3 Errors
 
@@ -81,7 +83,8 @@ A pattern whose compiled program exceeds `patternSize` fails with `RegexError.To
 errors RegexError {
     Syntax,          // malformed pattern
     Unsupported,     // a feature excluded by §3.3, such as a backreference
-    TooLarge,        // compiled program over RegexLimits.patternSize
+    TooLarge,        // over a limit in RegexLimits
+    TooManyGroups,   // more than 15 capture groups (§3.4)
 }
 ```
 
@@ -156,6 +159,16 @@ The syntax is the common core of RE2, Rust `regex`, and Go `regexp`, so patterns
 
 An excluded feature in a `const` pattern is a compile-time error. In a runtime pattern it is `RegexError.Unsupported`. It is never silently treated as a literal.
 
+### 3.4 At Most 15 Capture Groups
+
+A pattern may have up to **15 capture groups**, `(…)` and `(?<name>…)` together. With the whole match as group 0, that makes 16. More are a compile-time error in a `const` pattern and `RegexError.TooManyGroups` in a runtime one.
+
+The limit gives `Captures` a fixed size, so it is a plain value that is never allocated and never freed (§4.2).
+
+* `(?:…)` does not capture and does not count. Use it for every group whose text you do not read.
+* The limit holds for every pattern, also for one that is used only with `isMatch`. So the mistake is found where the pattern is compiled, and matching never fails.
+* To tell many kinds of token apart, use one pattern for each kind, or a hand-written scanner.
+
 ---
 
 ## 4. Matching
@@ -173,9 +186,11 @@ An excluded feature in a `const` pattern is a compile-time error. In a runtime p
 | `re.split(s: str)` | `Sequence<str>`, the pieces between matches | ❌ |
 | `re.replaceFirst(s, …)` / `re.replaceAll(s, …)` | `own str` (§5) | ✅ the result |
 
+❌ means that a call gives you nothing to free. With a `const` regex, it also means that nothing is allocated at all. A runtime `Regex` grows its own bounded memory while it learns new input (§2.2) or is used by more threads (§4.3), and after that these calls allocate nothing.
+
 `isMatch` is the fastest form: it stops at the first match, and it skips capture tracking entirely. Use it when you need only yes or no.
 
-The sequences (`functional.md`) are lazy and allocate nothing: each match is found when the loop asks for it. Walk them with `for/in`, or chain them. To keep the results after the input is freed, copy the text: `re.split(s).map(p => p.toStr()).toList()`. The cost is visible at the call site (`vision.md` Rule 3).
+The sequences (`functional.md`) are lazy and store no results: each match is found when the loop asks for it. Walk them with `for/in`, or chain them. To keep the results after the input is freed, copy the text: `re.split(s).map(p => p.toStr()).toList()`. The cost is visible at the call site (`vision.md` Rule 3).
 
 ```bestie
 for (m in IDENT.findAll(source)) {
@@ -185,7 +200,7 @@ for (m in IDENT.findAll(source)) {
 
 ### 4.2 `Match` and `Captures`
 
-`Match` and `Captures` are small value types. Their text is a `str`, a view of the input, so both types are views themselves (`core/types.md` §6): they cannot outlive the input, and the compiler checks it. To keep the text longer, write `m.text.toStr()`.
+`Match` and `Captures` are plain values that are never allocated. Their text is a `str`, a view of the input, so both types are views themselves (`core/types.md` §6): they cannot outlive the input, and the compiler checks it. To keep the text longer, write `m.text.toStr()`.
 
 ```bestie
 value class Match {
@@ -197,13 +212,15 @@ value class Match {
 
 Offsets are **byte** offsets, and the names say so. Every regex engine works in bytes, and a byte offset converts to a core slice in O(1): `s[m.byteStart..m.byteEnd]`. The codepoint indices used by `strings.md` would cost O(n) for every match. When you need text, use `m.text`, which is already a `str`.
 
+`Captures` holds the input and room for 16 groups (§3.4), about 280 bytes on a 64-bit target. Only the entries of groups that the pattern has are written. To hand one on to another function, pass `c.address()` to a `ptr<const Captures>`.
+
 | `Captures` member | Returns | Notes |
 | ----------------- | ------- | ----- |
 | `c[i]` | `str ?` | Group `i`; absent if the group did not take part in the match. Group 0 is the whole match. Panics if the pattern has no group `i` |
 | `c["name"]` | `str ?` | Named group. Panics if the pattern has no group with that name |
 | `c.text(i)` / `c.text(name)` | `str` | The same text when you know that the group took part; **panics** if it did not |
 | `c.group(i)` / `c.group(name)` | `Match ?` | The group with its byte offsets |
-| `c.count` | `int` | Number of groups, including group 0 |
+| `c.count` | `int` | Number of groups in the pattern, including group 0: 1 to 16 |
 
 A group that did not participate is `absent`, never `""`. An empty match and no match are different results.
 
@@ -224,6 +241,19 @@ if (val c = KV.captures(line)) {
     settings.put(c.text("key").toStr(), c.text("value").toStr())    // Map<own str, own str>
 }
 ```
+
+### 4.3 Working Memory
+
+`isMatch` and `find` need no memory besides the DFA. To find the **groups**, the engine passes over the matched text a second time and keeps notes for each state of the pattern. The size of these notes depends on the pattern and never on the input.
+
+| `Regex` | Where the working memory is |
+| ------- | --------------------------- |
+| `const` | On the stack, for the time of the call. The compiler counts it in the stack size of the function (`core/freestanding.md` §8) |
+| Runtime | In the `Regex`. `compile` allocates one area, so a program that uses the `Regex` from one thread at a time never allocates another |
+
+When several threads look for groups with one runtime `Regex` at the same time, it allocates further areas and keeps them for the next calls. They count towards `cacheSize`. When that is full, or no memory can be had, a thread waits until another one has finished with its area. Matching therefore never fails, and the memory of a `Regex` stays within its limits.
+
+`free()` on the `Regex` releases all areas.
 
 ---
 
@@ -262,7 +292,7 @@ const STATUS = BytesRegex.compile("""^HTTP/1\.[01] (\d{3}) """)
 if (val c = STATUS.captures(buf[..n])) { … }
 ```
 
-In a `BytesRegex`, `.` and negated classes match **any byte**, Unicode classes (`\p{…}`) are an error, and matches return `slice<byte>` instead of `str`. Everything else — linear time, `const` compilation, views not copies — is the same. `BytesRegex` and `Regex` are different types, so passing a `str` to one built for bytes is a compile-time error.
+In a `BytesRegex`, `.` and negated classes match **any byte**, Unicode classes (`\p{…}`) are an error, and matches return `slice<byte>` instead of `str`. Everything else — linear time, `const` compilation, views not copies, the limit of 15 groups — is the same. `BytesRegex` and `Regex` are different types, so passing a `str` to one built for bytes is a compile-time error.
 
 ---
 
@@ -299,10 +329,10 @@ Rules for the two libraries:
 | Operation | Cost |
 | --------- | ---- |
 | `const` compilation | Compile time only. Zero at run time |
-| `Regex.compile` at run time | O(pattern size), once. Allocates the program and a bounded cache |
-| `isMatch`, `find` | O(input length), no allocation |
-| `captures` | O(input length × groups) in the worst case. The DFA finds the match, then a bounded second pass over only the matched text recovers the groups |
-| `findAll`, `split` | O(input length) total, lazy, no allocation |
+| `Regex.compile` at run time | O(pattern size), once. Allocates the program, a bounded cache, and one working area (§4.3) |
+| `isMatch`, `find` | O(input length). No allocation, except for new states of a runtime `Regex` |
+| `captures` | O(input length × groups) in the worst case. The DFA finds the match, then a second pass over only the matched text recovers the groups, with working memory that does not depend on the input (§4.3) |
+| `findAll`, `split` | O(input length) total, lazy; allocation as for `find` |
 | `replaceAll` | O(input length) plus one allocation for the result |
 
 ---
