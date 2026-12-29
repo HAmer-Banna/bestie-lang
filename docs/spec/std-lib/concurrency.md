@@ -156,6 +156,7 @@ Rules:
 * `ref` must not be sent — compile-time error (same as crossing a thread boundary)
 * Capacity is the backpressure mechanism: a full channel blocks the sender
 * No unbounded default; capacity is always explicit
+* `Channel<void>` carries signals with no data: `ch.send(void)`. It keeps a count instead of a buffer of elements (`core/types.md` §8.5)
 * Closing is idempotent; double-close of an already-closed channel is a no-op
 
 ```bestie

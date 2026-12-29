@@ -254,15 +254,15 @@ The safe pattern is to record and return, then act in ordinary code:
 import bestie.lib.concurrency.Atomic
 import bestie.lib.concurrency.Ordering
 
-val SHUTDOWN = Atomic<bool>.new(false)
+val shutdown = Atomic<bool>.new(false)
 
 fun installShutdown(): void ! OsError {
-    try onSignal(Signal.Term, s => SHUTDOWN.store(true, Ordering.Release))
-    try onSignal(Signal.Int,  s => SHUTDOWN.store(true, Ordering.Release))
+    try onSignal(Signal.Term, s => shutdown.store(true, Ordering.Release))
+    try onSignal(Signal.Int,  s => shutdown.store(true, Ordering.Release))
 }
 
 fun serveLoop(): void ! OsError {
-    while (not SHUTDOWN.load(Ordering.Acquire)) {
+    while (not shutdown.load(Ordering.Acquire)) {
         serveOne()
     }
     drainAndClose()

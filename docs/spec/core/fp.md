@@ -79,9 +79,10 @@ Return type modifiers may be combined:
 | `fun f(): T ?`                   | May be absent (`T ?` — core syntax)          |
 | `fun f(): T ! E`                 | Returns `T` or error from set `E`            |
 | `fun f(): T ! `                  | Returns `T` or inferred error set            |
+| `fun f(): T ? ! E`               | A value, a clean absence, or an error from `E` |
 | `fun f(): (T, U)`                | Returns multiple values as tuple             |
 
-These modifiers are **mutually exclusive per return slot**. A function may not return both `?` and `!` on the same value.
+`?` and `!` combine in one order only: `T ? ! E` is legal, and `T ! E ?` is not a type. Use the combined form only when absence and failure are both possible and mean different things (`types.md` §8.4).
 
 ---
 

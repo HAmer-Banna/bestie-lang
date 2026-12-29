@@ -126,14 +126,14 @@ An identifier starts with a Unicode letter or `_`, followed by any number of Uni
 
 #### 3.1.3a Naming Conventions
 
-Case in Bestie carries one fact a reader can check at a glance: **where a name comes from**. A lowercase type is built into core and needs no import; a PascalCase type was imported or declared. The conventions are the same in every layer and in user code, and the compiler warns on a violation.
+Case in Bestie carries facts a reader can check at a glance. For a type, it says **where the name comes from**: a lowercase type is built into core and needs no import; a PascalCase type was imported or declared. For a module-level value, it says **when the value is known**: an UPPER_SNAKE_CASE name is a compile-time constant (`const`); a camelCase name is a `val`. The conventions are the same in every layer and in user code, and the compiler warns on a violation.
 
 | Kind | Convention | Examples |
 | ---- | ---------- | -------- |
-| Core built-in types — no import | `lowercase` | `int`, `uint128`, `float16`, `bool`, `char`, `str`, `byte`, `array<T>`, `slice<T>`, `range<T>`, `tuple`, `ptr<T>`, `fn`, `thread`, `global<T>`, `never` |
+| Core built-in types — no import | `lowercase` | `int`, `uint128`, `float16`, `bool`, `char`, `str`, `byte`, `array<T>`, `slice<T>`, `range<T>`, `tuple`, `ptr<T>`, `fn`, `thread`, `global<T>`, `void`, `never` |
 | Every other type — std-lib, std-api, std-framework, user code; classes, protocols, enums, error sets, newtypes, unions, bitfields | `PascalCase` | `List<T>`, `Map<K,V>`, `PriorityQueue<T>`, `Atomic<T>`, `Fiber`, `Decimal128`, `Heap`, `Comparable`, `Ordering`, `IoError`, `Port` |
-| Functions, methods, fields, properties, parameters, local bindings (including a local `const`) | `camelCase` | `toStr`, `createSlice`, `readUnaligned`, `count` |
-| Module-level `const` and `val`, and constants on a type | `UPPER_SNAKE_CASE` | `UART_BASE`, `MAX_RETRIES`, `HEAP`, `SHUTDOWN`, `int32.MAX`, `float64.NAN` |
+| Functions, methods, fields, properties, parameters, module-level `val`, local bindings (including a local `const`) | `camelCase` | `toStr`, `createSlice`, `readUnaligned`, `count`, `heap`, `shutdown` |
+| Module-level `const`, and constants on a type | `UPPER_SNAKE_CASE` | `UART_BASE`, `MAX_RETRIES`, `int32.MAX`, `float64.NAN` |
 | Enum variants and error-set members | `PascalCase` | `Ordering.Relaxed`, `IoError.NotFound` |
 | Type parameters | One capital letter, or `PascalCase` when one letter is unclear; compile-time value parameters in `UPPER_SNAKE_CASE` | `T`, `K`, `V`, `E`, `F`, `N`, `BITS` |
 | Variations of a type family | `lowercase` | `List<T>.linked`, `PriorityQueue<T>.max`, `.immutable` |
@@ -144,7 +144,8 @@ Case in Bestie carries one fact a reader can check at a glance: **where a name c
 Rules:
 
 * **Acronyms are words.** `HttpClient`, `IpAddress`, `IoError`, `toUInt8` — never `HTTPClient` or `IOError`.
-* **A value takes its own case, not its type's.** `val ls = List<int>.new()` is camelCase; the module-level `HEAP` (`std-lib/allocators.md` §4a.3) is UPPER_SNAKE like every module-level `val`; its type `Heap` is PascalCase.
+* **A value takes its own case, not its type's.** `val ls = List<int>.new()` is camelCase, and so is the module-level `heap` (`std-lib/allocators.md` §4a.3); its type `Heap` is PascalCase.
+* **A module-level `val` is camelCase like any other `val`.** It is a binding with storage, and it may hold state that changes, such as an `Atomic<T>` or a `global<T>`. Only a `const` is a fixed value the compiler can substitute at each use (§4.1), and only a `const` is written in capitals.
 * **Promotion keeps the name stable.** A type that moves between layers keeps its spelling except for this one rule; that is why std-lib types are PascalCase even when used everywhere — they need an import, and the case says so.
 
 #### 3.1.4 Reserved Words
@@ -153,14 +154,13 @@ Reserved in every position. None may be used as an identifier:
 
 ```
 and         as          break       case        catch       class
-const       continue    data        defer       deinit      else
-enum        errors      ext         false       for         foreign
-fun         if          impl        import      in          init
-is          move        not         or          own         package
-permits     private     protected   public      protocol    ref
-return      sealed      super       switch      this        threadlocal
-true        try         type        val         value       var
-when        while       _
+const       continue    defer       deinit      else        enum
+ext         false       for         fun         if          impl
+import      in          init        is          move        not
+or          own         package     permits     private     protected
+public      protocol    ref         return      sealed      super
+switch      this        threadlocal true        try         val
+var         when        while       _
 ```
 
 **Contextual keywords** have meaning only in one position and remain usable as identifiers elsewhere:
@@ -170,6 +170,11 @@ when        while       _
 | `get` / `set` | property accessors | `oop.md` §10 |
 | `internal` | visibility modifier | `oop.md` §7 |
 | `fn` | function-type prefix (`fn`, `fn[]`, `foreign fn`) | `fp.md` §6.1 |
+| `type` | newtype declaration, `type X as Y` | §6.1 |
+| `errors` | error-set declaration, `errors X { … }` or `errors X = A \| B` | `exceptions.md` §2.1, §3.1 |
+| `foreign` | before `fun`, `val`, `var`, or `fn`, with an optional ABI tag | `std-api/foreign.md` §4, `freestanding.md` §6.2, `fp.md` §6.6 |
+| `data` · `value` | before `class` | `oop.md` §3.1, §3.2 |
+| `open` · `abstract` | before `class` | `oop.md` §3.5, §3.6 |
 | `immutable` | before `class`; collection variation | `immutability.md` §2 |
 | `virtual` | before `fun` in a class body | `oop.md` §2.3 |
 | `override` | before `fun` in a class body | `oop.md` §6 |
@@ -180,13 +185,13 @@ when        while       _
 | `union` | type declaration | `freestanding.md` §7.1 |
 | `bitfield` · `at` | type declaration · bit position inside one | `freestanding.md` §7.2 |
 
-Each carries meaning in exactly one position, so `val override = 1` and `fun immutable()` remain legal declarations.
+Each carries meaning only in the position listed, so `val override = 1`, `var value: int`, `own data: Data`, `fun open(p: Path)`, and a field named `errors` are all legal, as are the member access `target.type` and the package name `bestie.api.foreign`.
 
 `immutable`, `virtual`, and `override` are keywords rather than annotations because each changes what a declaration *is* — its layout, its dispatch, or which methods it has — and annotations in Bestie never do (`annotations.md`).
 
 `absent` is the absent value of a `T ?`, needed because bare `return` only reaches return position and a field initializer needs a value to assign. It is **not** a null literal: it has no type of its own, is valid only where a `T ?` is expected, and cannot be compared with `==`, stored in a `T`, or dereferenced. Presence needs no counterpart — a `T` is accepted wherever a `T ?` is expected.
 
-Built-in **type names** — `int`, `uint`, `float`, `bool`, `char`, `str`, `byte`, `array`, `slice`, `range`, `tuple`, `ptr`, `thread`, `never` — are ordinary identifiers bound by the prelude, not reserved words. Shadowing one is legal and warned about, in exactly the way shadowing any prelude name is (§4.8.3).
+Built-in **type names** — `int`, `uint`, `float`, `bool`, `char`, `str`, `byte`, `array`, `slice`, `range`, `tuple`, `ptr`, `thread`, `void`, `never` — are ordinary identifiers bound by the prelude, not reserved words. Shadowing one is legal and warned about, in exactly the way shadowing any prelude name is (§4.8.3).
 
 #### 3.1.5 Statement Termination
 
@@ -314,8 +319,8 @@ Properties:
 **File-level `val` must have an immutable type** — a naturally immutable type (§4.2 of `immutability.md`), an `immutable class`, or an `immutable` collection variation. `var` is forbidden at file scope entirely (§4.3), so this closes the remaining path to shared mutable module state: a file-level `val List<int>` would be a rebinding-proof name pointing at a freely mutable object visible to every function in the file.
 
 ```bestie
-val LIMITS : List<int>.immutable = ...   // ✅ mutation API unavailable
-val CACHE  : List<int>           = ...   // ❌ file-level val must be immutable
+val limits : List<int>.immutable = ...   // ✅ mutation API unavailable
+val cache  : List<int>           = ...   // ❌ file-level val must be immutable
 ```
 
 > **Two axes of `val` — binding vs. field.** The `val` keyword is used in two distinct positions, and they mean different things:
@@ -893,6 +898,7 @@ Rules:
 * All constraints are AND semantics — every constraint must be satisfied
 * Violations are **compile-time errors**
 * No runtime dispatch introduced — still fully monomorphized
+* `void` is a valid type argument, so one generic function covers callables that return a value and callables that return nothing. The exception is a parameter whose values must have an address; `types.md` §8.5 gives the rule
 
 #### Parameters that appear only in a constraint
 

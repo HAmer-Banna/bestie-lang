@@ -137,6 +137,8 @@ Rules:
 | `byte` / `uint8` | `uint8_t` |
 | `char`   | `uint32_t` — a Unicode scalar, **not** a C `char`. A C `char*` is `ptr<byte>` (§5.3) |
 | `ptr<T>` | `T*`       |
+| `ptr<byte>` | also `void*` — there is no `ptr<void>` (`core/types.md` §8.5) |
+| `void`   | `void`, as a return type only |
 | `foreign fn(P) -> R` | `R (*)(P)` — a function pointer (§9) |
 
 C's `int`, `long`, `long double`, and the other types whose width the C ABI chooses per target are in §5.4.

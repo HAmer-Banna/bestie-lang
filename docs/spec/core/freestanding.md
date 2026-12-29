@@ -139,7 +139,7 @@ Heap allocation goes through the program's **global allocator**: the default siz
 import bestie.lib.allocators.GlobalAllocator
 
 @globalAllocator
-val BUMP = BumpHeap.new()
+val bump = BumpHeap.new()
 
 value class BumpHeap impl GlobalAllocator {
     fun alloc(size: uint, align: uint): ptr<byte> ? { ... }
@@ -152,7 +152,7 @@ Rules:
 * The registered binding is a module-level `val` whose type implements `GlobalAllocator` (`std-lib/allocators.md`). Its state lives in atomics or `global<T>` storage (§3.5), because the allocator may be called from any thread or interrupt.
 * `free` receives the size and alignment the object was allocated with. Deallocation is **sized** everywhere in Bestie (`memory-layout.md` §10), so an allocator never needs a header to find an object's size.
 * At most one `@globalAllocator` per program. On a hosted target, one replaces the default — the usual reason being a trading or game process that wants its own allocator for everything.
-* Code reaches the program's allocator — registered or default — as `HEAP` from `bestie.lib.allocators` (`std-lib/allocators.md` §4a.3): `HEAP.create(v)` takes raw memory from the same place `.new()` does.
+* Code reaches the program's allocator — registered or default — as `heap` from `bestie.lib.allocators` (`std-lib/allocators.md` §4a.3): `heap.create(v)` takes raw memory from the same place `.new()` does.
 * **On a freestanding target with no allocator, any heap allocation is a compile-time error**, reported at the allocating call with the chain that reached it:
 
 ```
@@ -170,12 +170,12 @@ Bestie has no mutable global variables (`oop.md` §15). Bare-metal code still ne
 
 ```bestie
 @section(".dma")
-val RX_RING: global<array<byte>[2048]> = global<array<byte>[2048]>.zeroed()
+val rxRing: global<array<byte>[2048]> = global<array<byte>[2048]>.zeroed()
 
-val TICKS: Atomic<uint64> = Atomic<uint64>.new(0)       // no global<T> needed for atomics
+val ticks: Atomic<uint64> = Atomic<uint64>.new(0)       // no global<T> needed for atomics
 
 fun rxBuffer(): ptr<array<byte>[2048]> {
-    return RX_RING.ptr()
+    return rxRing.ptr()
 }
 ```
 
@@ -295,7 +295,7 @@ import bestie.api.memory.x86.InterruptFrame        // the x86-64 frame layout
 
 when (target.arch == "x86_64") {
     export(interrupt) fun onTimer(frame: ptr<const InterruptFrame>): void {
-        TICKS.add(1, Ordering.Relaxed)
+        ticks.add(1, Ordering.Relaxed)
         endOfInterrupt()
     }
 
@@ -366,7 +366,7 @@ These are linker metadata. They do not change a declaration's type, layout, or d
 
 ```bestie
 @section(".vector_table") @used
-export(c) val VECTORS: array<foreign fn() -> void>[] = {
+export(c) val vectors: array<foreign fn() -> void>[] = {
     reset,
     defaultHandler,
     onSysTick,
@@ -404,7 +404,7 @@ Alignment of storage follows `memory-layout.md`: there is no `@align`. A section
 import bestie.lib.allocators.Aligned
 
 @section(".bss.paging")
-val PML4: global<Aligned<array<uint64>[512], 4096>> = global<Aligned<array<uint64>[512], 4096>>.zeroed()
+val pml4: global<Aligned<array<uint64>[512], 4096>> = global<Aligned<array<uint64>[512], 4096>>.zeroed()
 ```
 
 `Aligned<T, const A: int>` (`std-lib/allocators.md`) is to alignment what `Isolated<T>` is to cache lines: the cost is in the type, never added by default.
@@ -446,13 +446,13 @@ enum GpioMode as uint8 {
     Input = 0, Output = 1, Alternate = 2, Analog = 3
 }
 
-bitfield Moder : uint32 {
+bitfield Moder as uint32 {
     pin0: GpioMode at 0..=1
     pin1: GpioMode at 2..=3
     pin5: GpioMode at 10..=11
 }
 
-bitfield UartCr1 : uint32 {
+bitfield UartCr1 as uint32 {
     enable:     bool  at 0
     rxEnable:   bool  at 2
     txEnable:   bool  at 3
@@ -463,7 +463,7 @@ bitfield UartCr1 : uint32 {
 
 Rules:
 
-* The backing type is `uint8`, `uint16`, `uint32`, or `uint64`. The bitfield **is** that integer: same size, same alignment, no padding. An `MmioRegion<UartCr1>` reads and writes it with one access of the backing width (`std-api/memory.md` §6).
+* `as` names the backing type, as it does on an `enum` (`oop.md` §3.3): `uint8`, `uint16`, `uint32`, or `uint64`. The bitfield **is** that integer: same size, same alignment, no padding. An `MmioRegion<UartCr1>` reads and writes it with one access of the backing width (`std-api/memory.md` §6).
 * Bit `0` is the least significant bit of the backing integer, independent of byte order.
 * A position is one bit (`at 3`) or an inclusive range (`at 12..=13`). Ranges must lie inside the backing type and may not overlap — both are compile-time errors.
 * A field's type must fit its width: `bool` for one bit; an unsigned integer or range-constrained unsigned type whose range fits; or an `enum as uintN` whose every discriminant fits. When the declared type is wider than the field, the compiler requires a range that fits — `wordLength: uint8 in 0..=1 at 12` — so a value that would not fit cannot reach the field at all (`lang.md` §6.2). Writing a field therefore never needs a run-time check and never silently truncates.
@@ -598,7 +598,7 @@ foreign var __sbss: byte
 foreign var __ebss: byte
 
 @section(".vector_table") @used
-export(c) val VECTORS: array<foreign fn() -> void>[] = {
+export(c) val vectors: array<foreign fn() -> void>[] = {
     __stack_top.address().toCode<foreign fn() -> void>(),            // word 0: initial stack pointer
     reset,
     defaultHandler,                                                   // NMI
@@ -607,11 +607,11 @@ export(c) val VECTORS: array<foreign fn() -> void>[] = {
 
 enum GpioMode as uint8 { Input = 0, Output = 1, Alternate = 2, Analog = 3 }
 
-bitfield Moder : uint32 {
+bitfield Moder as uint32 {
     pin5: GpioMode at 10..=11
 }
 
-bitfield Odr : uint32 {
+bitfield Odr as uint32 {
     pin5: bool at 5
 }
 

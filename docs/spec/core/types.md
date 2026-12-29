@@ -980,6 +980,59 @@ For how `for/in` consumes a fallible iterator, see `lang.md` §13.
 
 ---
 
+## 8.5 `void` — The Type with One Value
+
+`void` is the result type of a function that returns nothing useful. It is an ordinary core type with **exactly one value**, also written `void`. One possible value carries no information, so it takes no storage: `sizeOf(void)` and `strideOf(void)` are `0`, and `alignOf(void)` is `1`.
+
+A function that declares no return type returns `void`. In a function returning `void`, reaching the end of the body and a bare `return` both mean `return void`. In a function returning `void ! E` they mean success.
+
+### `void` as a Type Argument
+
+Because `void` is a type, it can be a type argument. A generic function then needs no second version for callables that return nothing:
+
+```bestie
+fun <R, F impl fn() -> R> timed(label: str, f: F): R {
+    val start = monotonic()
+    val result = f()                    // with R = void: 0 bytes, no store
+    report(label, monotonic() - start)
+    return result
+}
+
+val n = timed("count", countRows)       // R = int
+timed("rebuild", rebuildIndex)          // R = void
+```
+
+| Form | Meaning |
+| ---- | ------- |
+| `R = void` in a generic function | The callable returns nothing |
+| `void ! E` | Success with no value, or an error — `T ! E` with `T = void` |
+| `Status<void>`, for an `enum Status<T> { Active(T), Disabled(str) }` | `Active` has a zero-byte payload: `Status<void>.Active(void)` |
+| `Channel<void>` | A signal with no data: `ch.send(void)` (`std-lib/concurrency.md` §4) |
+
+### No Address, So No `ptr<void>`
+
+A `void` value has no storage, so it has **no address**. That is the one limit on where `void` may go:
+
+| Form | |
+| ---- | --- |
+| `ptr<void>`, `slice<void>`, `array<void>[N]`, `global<void>` | ❌ Compile-time error — each is defined by the address of its contents |
+| `List<void>` and any other type that keeps its elements in memory | ❌ Compile-time error, because it is built on the forms above |
+| `.address()` on a `void` field or binding | ❌ Compile-time error |
+
+Rules:
+
+* **There is no list of approved generics.** Any type parameter accepts `void` unless the instantiated code needs a `ptr`, `slice`, `array`, or `global` of it. The error is reported where the type argument is chosen, and names the type that needs the address.
+* A generic type that normally stores its elements may support `void` by choosing another representation with `when (sizeOf(T) == 0)` (`lang.md` §25.3). `Channel<T>` does.
+* **C's `void*` is `ptr<byte>`**, with `.cast<U>()` to view the memory as another type (`memory.md` §8.8). C uses one word for "no value" and "a pointer to anything"; Bestie keeps `void` for the first.
+* `void` implements no protocol, so it does not satisfy a constraint such as `K impl Hashable`.
+* A parameter, field, or local may have type `void`; it takes no storage. This exists for generic code. Outside it, the compiler warns: `val x = flush()` binds nothing.
+* `void ?` is valid for the same reason, and says only "present" or "absent". Write `bool` in a signature that is not generic.
+* At the C boundary, `void` is a return type only (`std-api/foreign.md` §5.1).
+
+`void` is not `never` (`exceptions.md` §4.4). `void` has one value: the function returns, with nothing to report. `never` has none: the function does not return. That is why `void` can be a type argument and `never` cannot.
+
+---
+
 ## 9. Summary
 
 Bestie's core type surface is intentionally compact:
@@ -987,6 +1040,7 @@ Bestie's core type surface is intentionally compact:
 * Primitive numeric values behave like zero-cost value classes
 * `bool`, `char`, and `str` expose explicit core operations only
 * `tuple`, `array<T>`, `slice<T>`, `range<T>`, `T ?`, and `T ! E` are first-class core forms, each with exactly one spelling
+* `void` is a zero-byte type with one value; it is valid as a type argument wherever no address of it is needed, and there is no `ptr<void>` (§8.5)
 * `array<T>[N]` is a C array: static length in the type, always fully initialized, flat row-major in every dimension, no decay to a pointer, and `arr.length` rather than `size()`
 * Indexing is uniform: `[i]` panics out of bounds, `[-i]` counts from the end, `[lo..hi]` slices — the same on `array<T>`, `str`, and (in std-lib) array-backed `List<T>`
 * `slice<T>` is a borrowed, zero-copy view and the way to pass any-length data; owned copies are explicit (`.toList()` via `bestie.lib.collections`, or `copyFrom` into an array)

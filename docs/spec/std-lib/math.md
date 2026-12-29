@@ -267,7 +267,7 @@ Rules:
 * A `set*` method grows `r`'s buffer when the result needs more limbs. That is the one allocation, and it is in the method's name and documentation; running out of memory panics, as for collections. A result never shrinks its buffer unless `shrink()` is called.
 * `BigInt.new()`, `BigInt.from(x)` for any core integer, and `BigInt.parse(s): own BigInt ! ParseError` construct. `toStr()` returns an `own str`. `compareTo(other)` and `equal(other)` make `BigInt` `Comparable` and `Equable` (`utils.md`), so ordering and `==` work, because comparing allocates nothing.
 * `BigInt` does **not** implement `Addable` or the other arithmetic protocols, so `a + b` on it is a compile-time error.
-* It allocates from `HEAP` (`std-lib/allocators.md` §4a.3). An allocator-aware form belongs with roadmap item P2.
+* It allocates from `heap` (`std-lib/allocators.md` §4a.3). An allocator-aware form belongs with roadmap item P2.
 * `free()` releases the buffer; ownership rules are those of any `own` class (`core/memory.md` §7).
 
 ### 4b.3 `Decimal64` and `Decimal128` — Exact Decimal Arithmetic

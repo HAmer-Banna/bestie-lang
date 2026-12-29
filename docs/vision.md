@@ -38,13 +38,15 @@ Many companies run two languages for one product: a high-level language for the 
 
 The two halves are joined by JNI, P/Invoke, pybind, or a network hop, with two build systems, two hiring pipelines, and a serialization boundary in the hot path. **Bestie lets one team write both halves in one language**: backend code with classes, frameworks, and a package manager, and a hot path in the same language with C-level control — no boundary between them.
 
-### 1.3 Not the Target — Yet or At All
+### 1.3 Beyond the Home Territory
 
-Being honest about this keeps effort where it pays:
+The two territories say where design effort goes **first**. They do not say where Bestie may be used. That is for the people who use it to decide, and the language is built to leave the choice open:
 
-* **Replacing C in existing operating systems overnight.** Nobody rewrites Linux. Bestie enters that world the way Rust did: through C interoperability — a driver, a module, a userland tool at a time (§3.4).
-* **Exploratory data science.** Pandas and notebooks win on interactivity, not speed. Bestie may power the kernels underneath; it does not compete with the notebook.
-* **Throwaway scripting.** Bestie can run a single file (`modules-and-packaging.md` §2.2), but shell and Python remain better glue.
+* **Operating systems and kernels.** The freestanding tier covers what a kernel needs (§3.1), so a new one can be written in Bestie from the first instruction. An existing C kernel can be rewritten whole, or one driver and one module at a time through C interoperability (§3.4). Both paths are supported; how far to go is the project's choice.
+* **Data science and numerical computing.** Bestie suits the native code that numerical libraries run on. With C interoperability, the same code can sit under a Python notebook or run in a program written entirely in Bestie.
+* **Scripts and small tools.** A single file runs directly, with no project around it (`modules-and-packaging.md` §2.2), and the same file can grow into a full program without changing language.
+
+Anything else that needs native speed and readable code is open too. When a use outside the home territories shows a real need, it is weighed by the same rules as any other proposal (§2, §3.5).
 
 ---
 

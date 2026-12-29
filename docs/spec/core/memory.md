@@ -872,6 +872,7 @@ Rules:
 
 * `cast<U>()` changes only the pointee type — the address value is unchanged. It performs **no conversion** of the pointed-to bytes (unlike numeric `as` conversion in `types.md` §2.1).
 * Casting to `ptr<byte>` is always permitted (every type is byte-addressable). `byte`-level access is the canonical way to inspect raw storage.
+* **There is no `ptr<void>`.** A pointer to memory of unknown type — C's `void*` — is `ptr<byte>`, cast to the real type before use. A `void` value has no storage, so nothing has that address (`types.md` §8.5).
 * **Atomic access to existing memory** is a cast: `p.cast<Atomic<T>>()`. `Atomic<T>` has the size of `T` (`std-lib/concurrency.md` §5), so this reaches a word that C code or another process laid out as a plain `T`. Its alignment may be stricter than `T`'s, so test with `p.isAligned<Atomic<T>>()` when the address is not known to satisfy it.
 * Casting **to a stricter alignment** than the address satisfies is undefined on access; alignment is the programmer's responsibility. The required alignment of `T` is compile-time known, and `p.isAligned<U>(): bool` tests an address before a stricter cast.
 * **Removing `const`** (`ptr<const T>` → `ptr<T>`) is a const violation and is permitted **only under `@trusted`**. Adding `const` is always allowed.

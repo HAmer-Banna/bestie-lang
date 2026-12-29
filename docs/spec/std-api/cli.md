@@ -58,7 +58,7 @@ bestie.api.cli
 `ArgSpec` and `Command` being `data class` is what lets a program declare its interface at module level:
 
 ```bestie
-val VERBOSE = ArgSpec.new(
+val verbose = ArgSpec.new(
     name: "verbose", short: 'v', kind: ArgKind.Flag,
     required: false, help: "Print each file as it is processed"
 )
@@ -110,7 +110,7 @@ Both collection fields use the `immutable` variation, which `data class` require
 ```bestie
 fun buildSpec(): Command {
     val own args = List<ArgSpec>.new()
-    args.add(VERBOSE)
+    args.add(verbose)
     args.add(OUTPUT)
 
     val own subs = List<Command>.new()

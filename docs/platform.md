@@ -99,7 +99,7 @@ The low-level features, placed by that rule:
 | `Atomic<T>`, `Isolated<T>`, `Aligned<T, A>` | Std-lib | Types built on core |
 | `GlobalAllocator` | Std-lib | Cited by core, so its name and shape are frozen (§12) |
 | Typed allocation — `create`, `destroy`, `createSlice`, `destroySlice` | Std-lib | Methods on `GlobalAllocator` (`std-lib/allocators.md` §4a.1.1) |
-| `HEAP` — the program's allocator | Std-lib | A zero-sized forwarder to the registered or default allocator (`std-lib/allocators.md` §4a.3) |
+| `heap` — the program's allocator | Std-lib | A zero-sized forwarder to the registered or default allocator (`std-lib/allocators.md` §4a.3) |
 | `Arena`, `FixedBuffer`, `Debug` | Std-lib | Allocation strategies |
 | MMIO, volatile, barriers | Std-api (`bestie.api.memory`) | Device access, supplied by the platform; available freestanding |
 
