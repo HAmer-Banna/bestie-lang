@@ -266,6 +266,7 @@ A panic represents a **violated invariant**. The program cannot recover meaningf
 * Out-of-bounds index access (when not statically provable safe)
 * Explicit `panic()` call
 * Failed `assert()`
+* Failed downcast, `s as Circle` on an object of another type (`oop.md` §5.2)
 
 ### 4.2 Behavior by Build Mode
 

@@ -5,17 +5,17 @@ Bestie has both free functions and classes, and neither is the "right" style. Th
 ## The Problem
 
 ```bestie
-open class Shape
+open class Shape {
+    virtual fun name(): str = "shape"
+}
 class Circle ext Shape { radius: float64 }
 class Square ext Shape { side: float64 }
 
 fun area(s: Shape): float64 {
-    if (s is Circle) {
-        val c = s as Circle
+    if (s is Circle as c) {
         return 3.14159 * c.radius * c.radius
     }
-    if (s is Square) {
-        val q = s as Square
+    if (s is Square as q) {
         return q.side * q.side
     }
     return 0.0
@@ -56,7 +56,7 @@ Ask **who decides what the code does**:
 | The object's own state | A method | No, unless one of the rows below applies |
 | The type, known where the call is compiled | A `protocol` | Yes, at no run-time cost |
 | The type, known only at run time — a list of mixed types | An `open` or `abstract` class with overridable methods | Yes, through one indirect call |
-| One of a fixed set of cases | An `enum` and an exhaustive `switch` | Yes, and the compiler finds a missing case |
+| One of a fixed set of cases | An `enum` or a `sealed` hierarchy, and an exhaustive `switch` | Yes, and the compiler finds a missing case |
 | The caller, for this one call | A callable parameter, `F impl fn(T) -> R` | Yes, inlined |
 
 Use the first row that is true.

@@ -173,10 +173,8 @@ fun gitRevision(): str ! (OsError | ReadError) {
 
     val rev = try text.readAll()
 
-    switch (try proc.wait()) {
-        case ExitStatus.Exited(val code) if code == 0 => return rev
-        case _                                        => return OsError.ChildFailed
-    }
+    if (try proc.wait() is ExitStatus.Exited(0)) { return rev }
+    return OsError.ChildFailed
 }
 ```
 

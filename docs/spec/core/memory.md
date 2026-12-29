@@ -226,6 +226,16 @@ Rules:
 * The ownership obligation follows the move — the source binding becomes invalid
 * An `enum` where no variant carries an `own` field retains normal value (copy) semantics
 * The compiler infers move-only status from the presence of `own` in any variant's payload
+* The status belongs to the **type**, not to the variant a value holds at the moment: a `Result.Err(5)` is moved too
+
+**Discharging one.** The obligation ends in one of the usual ways (§5.1):
+
+| To | Write |
+| -- | ----- |
+| Look at the payload | `switch (r)` or `if (r is Result.Ok(val resp))` — a borrow; `r` still owns it |
+| Take the payload out | `switch (move r) { case Result.Ok(val own resp) => … }` — `resp` is now the owner (`lang.md` §24.7) |
+| Free whatever it holds | `r.freeDeep()` — frees the payload of the current variant, and does nothing if that variant owns nothing |
+| Hand the whole value on | `move r` |
 
 ---
 

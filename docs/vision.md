@@ -67,6 +67,7 @@ Bestie's elegance has two sources, and neither costs anything at run time.
 | `val` / `var` with type inference — `val users = loadUsers()` | Repeating the type on both sides of `=` |
 | Statements end at a newline (`lang.md`) | A semicolon on every line |
 | `T ?` with `if (val x = …)` and `else` (`fp.md` §3) | Null checks, sentinels, and out-parameters |
+| `if (s is Circle as c)` (`oop.md` §5.5) | A type test, then a cast that repeats the type |
 | String templates — `"${name} is ${age}"` | `printf` format strings or `+` chains |
 | Lambdas — `(x: int) => x * 2` (`fp.md`) | Function pointers plus a `void*` context |
 | Extension functions (`fp.md` §11) | Free functions that read inside-out |

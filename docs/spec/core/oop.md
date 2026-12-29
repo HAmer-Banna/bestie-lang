@@ -202,6 +202,7 @@ enum Status<T> {
 * No `ext`
 * No mutable state
 * No hidden heap allocation requirement
+* A variant may own its payload, as in `Ready(own Buffer)`. The enum is then moved, not copied (`memory.md` §4.3), and `switch (move x)` takes the payload out (`lang.md` §24.7)
 * Tag-only enums lower to compact integer tags
 * A payload type may be `void`: `Status<void>.Active(void)` is a variant with an empty payload (`types.md` §8.5)
 * Always thread-safe
@@ -506,9 +507,20 @@ Rules:
 
 * Must use `as`
 * Fails at compile time if statically impossible
-* Runtime check exists only for `virtual` hierarchies
+* Runtime check exists only for `virtual` and sealed hierarchies
 * Sealed hierarchies may lower the check to a compact type-tag test
 * Runtime check uses compiler-emitted type metadata, not reflection APIs
+* **A failed check panics**, in every build mode, and the message names both types: `cast failed: Rectangle is not a Circle` (`exceptions.md` §4.1)
+* No check is emitted where the compiler can prove the type. `@trusted` removes the check, and a wrong cast is then undefined behavior
+
+`s as Circle` therefore states a fact: this object is a `Circle`, and anything else is a bug. When it is a question, ask it with `is`, which has an answer for both cases:
+
+```bestie
+if (s is Circle as c) { … } else { … }     // may be something else
+val c = s as Circle                        // must be a Circle, or the program is wrong
+```
+
+This differs from `try (n as Errno)` (§3.3) and `try (x as Score)` (`lang.md` §6.2) on purpose. Those check **data**, which often comes from outside the program and can be wrong in a correct one, so they return an error.
 
 ---
 
@@ -522,9 +534,9 @@ val c: Circle = p as Circle
 Rules:
 
 * Upcast to protocol is implicit
-* Downcast requires `as`
+* Downcast requires `as`, and panics if the object has another type, as in §5.2
 * No reflection-based type discovery
-* Validity is known at compile time for sealed protocols
+* For a sealed protocol the possible types are known at compile time, so a cast to any other type is a compile-time error
 
 ---
 
@@ -561,9 +573,9 @@ For a value whose concrete type is fully known at compile time (no `virtual` inv
 warning: 'x is Circle' is always true — type is statically known, 'is' check is redundant
 ```
 
-**Pairing with `as` (test-then-cast):**
+**Test and name in one step — `is T as name`:**
 
-`is` narrows knowledge; `as` performs the cast. The idiomatic pattern is to test with `is`, then downcast with `as`:
+A test is almost always followed by a use of the object as the tested type. `as name` gives it a name of that type, so no separate cast is needed:
 
 ```bestie
 open class Shape {
@@ -573,24 +585,39 @@ class Circle ext Shape { radius: float64 }
 class Rectangle ext Shape { width: float64; height: float64 }
 
 fun describe(s: Shape): str {
-    if (s is Circle) {
-        val c = s as Circle          // safe — the runtime type was just tested
-        return "circle r=${c.radius}"
+    if (s is Circle as c) {
+        return "circle r=${c.radius}"            // c: Circle
     }
-    if (s is Rectangle) {
-        val r = s as Rectangle
-        return "rect ${r.width}x${r.height}"
+    if (s is Rectangle as r) {
+        return "rect ${r.width}x${r.height}"     // r: Rectangle
     }
     return "unknown shape"
 }
 ```
+
+The name exists only where the test is known to have succeeded: in the block, and in the rest of an `and` chain to the right of the test.
+
+```bestie
+if (s is Circle as c and c.radius > 10.0) { highlight(c) }
+
+if (s is Circle as c or s is Rectangle) { … }    // ❌ compile error: c may not exist in the block
+if (not (s is Circle as c)) { … }                // ❌ compile error: c never exists in the block
+```
+
+* `c` is **the same object** as `s`, not a copy. Like an `if`-let binding, it is a borrow (`absence.md` §5): it can be read and mutated through as far as `s` can, but not moved, freed, or stored, and `s` cannot be assigned, moved, or freed inside the block.
+* `c` cannot be reassigned, as with `val`.
+* The type of `s` itself does not change. Bestie has no smart casts: the new type always comes with a name in the source.
+* There is one test and no second check. The code is the same as a test followed by an unchecked cast in C.
+* After `is T`, `as` is followed by a name, never a type. It gives a name, as in `import net.http.client.HttpClient as Client`. Everywhere else in an expression, `as` is a cast (§5.2).
+* `is` also tests for one variant of an `enum`: `if (msg is Message.Text(val body))` (`lang.md` §24.9).
+* To test several types, use `switch` with `case T as name` (`lang.md` §24.8).
 
 **Rules:**
 
 * `is` respects the hierarchy: `child is Base` is `true` when `child`'s runtime type derives from `Base` (matching `instanceof` semantics).
 * Negation uses `not`: `not (s is Circle)`. `!` is not boolean negation in Bestie — it is the error-union operator and the overflow-trap suffix (`lang.md` §15.1).
 * `is` against an unrelated type that can never match is a **compile-time error**, not a runtime `false` (e.g. `circle is String` where the types share no hierarchy).
-* For sealed hierarchies, prefer exhaustive `switch`/pattern matching (section 12) over chains of `is`; the compiler can then verify all cases are handled.
+* For sealed hierarchies, prefer an exhaustive `switch` (section 12.1, `lang.md` §24.8) over chains of `is`; the compiler can then verify all cases are handled.
 * `is` introduces no late binding and no reflection — it is purely a type-tag / metadata comparison resolved by the compiler.
 
 ---
@@ -1222,7 +1249,7 @@ Properties:
 
 * Only listed classes may `ext` the sealed base
 * All permitted classes must be in the same file
-* Enables exhaustive match checking
+* Enables exhaustive match checking: a `switch` with one `case` for each type needs no `_` (`lang.md` §24.8)
 * No runtime registration or reflection
 
 Rules:
@@ -1246,7 +1273,7 @@ Properties:
 
 * Only permitted types may `impl` the protocol
 * All implementors are known at compile time
-* Enables exhaustive protocol-based matching
+* Enables exhaustive protocol-based matching, with the same `case T as name` form
 
 Rules:
 

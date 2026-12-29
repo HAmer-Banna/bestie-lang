@@ -1428,7 +1428,7 @@ Core owns the operator **inventory**, **precedence**, and **lowering**. Which ty
 | Assignment | `=` · `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Statement, never an expression |
 | Range | `..` `..=` | §9 |
 | Access | `.` `[]` `()` `::` · `?.` | Member, index, call, method reference · member if present (`absence.md` §3.2) |
-| Type | `as` `is` | Cast (§6), runtime type test |
+| Type | `as` `is` · `is T as name` | Cast (§6), test for a type or an enum variant (§24.9) · test and name the result (`oop.md` §5.5) |
 | Error | `try` `catch` | §21, `exceptions.md` |
 | Absence | `?:` | Value or fallback — `absence.md` §3.1 |
 
@@ -1467,6 +1467,7 @@ Notes:
 
 * **Comparison and equality are non-associative.** `a < b < c` is a compile-time error, not a silently wrong `(a < b) < c`. The same applies to `a == b == c` and `0..5..10`.
 * **`as` binds tighter than arithmetic**, so `x + 10.0 as Meters` is `x + (10.0 as Meters)`.
+* **In `x is T as c`, the `as c` belongs to `is`.** What follows `is` is a type, so there is nothing to cast, and `s is Circle as c and c.radius > 10.0` is `(s is Circle as c) and (c.radius > 10.0)`.
 * **`try` binds to the following postfix expression**, so `try f(x) + 1` is `(try f(x)) + 1`, and `try it.next() ?: break` is `(try it.next()) ?: break`.
 * **`?:` is right-associative and nearly the loosest operator**, so `a ?: b ?: c` tries each in turn and `a ?: b + 1` is `a ?: (b + 1)`.
 * **`?.` short-circuits the rest of the postfix chain**: in `x?.a.b()`, nothing after `?.` runs when `x` is absent.
@@ -1542,7 +1543,7 @@ A derived structural `==` requires every field to be comparable; a field whose t
 
 ### 15.5 Introspection and Identity
 
-* `is` — runtime type test (instanceof-equivalent): `x is T` yields `bool`. Meaningful for `virtual` and sealed hierarchies; statically resolved (and warned as redundant) when the type is known at compile time. See `core/oop.md` §5.5.
+* `is` — runtime type test (instanceof-equivalent): `x is T` yields `bool`, and `x is T as c` also names the value as a `T` where the test succeeded. `x is E.Variant(val v)` tests for one enum variant (§24.9). Meaningful for `virtual` and sealed hierarchies; statically resolved (and warned as redundant) when the type is known at compile time. See `core/oop.md` §5.5.
 * `typeOf(x)` — compile-time type query
 * `sizeOf(T)` — compile-time size in bytes
 * `alignOf(T)` — compile-time alignment requirement in bytes
@@ -1855,15 +1856,110 @@ Guards do not affect exhaustiveness analysis — the compiler treats guarded cas
 case Message.Text(val body) => render(body)
 ```
 
-`var` binds a mutable copy:
+An `own` payload, or an object of a `class`, is **borrowed**, as in `if`-let (`absence.md` §5): the value that is matched still owns it.
+
+`var` binds a mutable copy, so the payload must be copyable:
 
 ```bestie
 case Message.Text(var body) => { body = body.trim(); render(body) }
 ```
 
+#### Moving an `own` payload out — `val own`
+
+To take ownership of a payload, **move the value into the `switch`** and bind the payload with `val own`:
+
+```bestie
+enum Job {
+    Send(own Request),
+    Log(str),
+    Stop
+}
+
+fun handle(own job: Job, outbox: ptr<Outbox>) {
+    switch (move job) {
+        case Job.Send(val own req) => outbox.val.add(move req)   // req is ours: store it, return it, or free it
+        case Job.Log(val line)     => println(line)
+        case Job.Stop              => shutdown()
+    }
+}
+```
+
+This is the same spelling as `if (val own n = move this.top)` (`absence.md` §5): `move` gives the value up, and `val own` takes the payload.
+
+* After `switch (move job)`, `job` is invalid, as after any `move`. Each payload bound with `val own` is an ordinary owned local, and must be discharged in its arm (`memory.md` §5.1).
+* **Nothing is dropped silently.** Once the value is moved in, every `own` payload has to be taken. A `case` that leaves one behind is a leak error, whether it binds the payload with plain `val`, ignores it with `_`, or covers its variant with `case _`. The error names the variant.
+* Without `move`, `val own` in a pattern is a compile-time error, because the matched value still owns the payload.
+* A value that comes straight from a call has no other owner, so the `switch` already owns it and no `move` is written: `switch (nextJob()) { … }`. The other rules are the same.
+* In a guard, the payload is still a borrow. It is moved only when the guard is true and the case is chosen: `case Job.Send(val own req) if req.isUrgent() => …`.
+* A field cannot be left without a value, so `switch (move this.job)` is an error for a field of type `Job` (`memory.md` §5.2.1). Put another value in its place first:
+
+```bestie
+var current = Job.Stop
+swap(this.job, current)          // this.job is now Stop
+switch (move current) { … }
+```
+
+**Cost:** the payload is one reference, read out of the enum. Nothing is allocated, copied, or freed.
+
 ---
 
-### 24.8 Rules
+### 24.8 Matching Types
+
+A `case` may name a class or a protocol. It matches when `x is T` would be true, and `as name` gives the object a name of that type, exactly as in `if (x is T as name)` (`oop.md` §5.5):
+
+```bestie
+sealed Shape permits Circle, Rectangle, Triangle
+
+abstract class Shape
+class Circle ext Shape { radius: float64 }
+class Rectangle ext Shape { width: float64; height: float64 }
+class Triangle ext Shape
+
+fun describe(s: Shape): str = switch (s) {
+    case Circle as c if c.radius > 100.0 => "large circle"
+    case Circle as c                     => "circle r=${c.radius}"
+    case Rectangle as r                  => "rect ${r.width}x${r.height}"
+    case Triangle                        => "triangle"
+}
+```
+
+* **Sealed hierarchies and sealed protocols** need no `_`: covering every permitted type is exhaustive, and adding a type to the `permits` list turns every `switch` that misses it into a compile-time error. A `case` for a type covers all its subtypes. A base that is not `abstract` can have objects of its own, so it needs a case too.
+* **Open hierarchies** need `case _`, because another module may add a subclass.
+* Cases are tried in order. A case that can never run, because an earlier one without a guard covers it, is a compile-time error: `case Shape` before `case Circle`, for example.
+* `x is T` rules apply: a type that `x` can never have is a compile-time error.
+
+**Cost.** On a sealed hierarchy this is a `switch` on the type tag, as an expert would write over a tagged union in C. On an open one, the type is read once and each case is a range check (`memory-layout.md` §7).
+
+---
+
+### 24.9 One Case Without a `switch` — `is`
+
+When only one variant of an `enum` matters, `is` tests for it and binds its payload. What follows `is` is the same pattern that would follow `case`:
+
+```bestie
+if (msg is Message.Text(val body)) {
+    render(body)
+}
+
+if (msg is Message.Resize(val w, val h) and w > 4096) { reject() }
+
+val closing = msg is Message.Close                      // a plain bool
+
+if (try proc.wait() is ExitStatus.Exited(0)) { … }      // the payload is compared with 0
+```
+
+* **Payload names follow the rule for `is T as name`** (`oop.md` §5.5): they exist in the block, and to the right of the test in an `and` chain. Binding one under `or` or `not` is a compile-time error.
+* `is` takes a type (§24.8) or an enum variant. To compare with a value, use `==`; to match a range, or the fields of a `data class` or a tuple, use `switch`.
+* `is` never moves: an `own` payload is borrowed, and `val own` after `is` is a compile-time error. If the test failed, a moved value would be lost with whatever it owned. `switch (move x)` has a case for every variant, so use it to take the payload (§24.7). For the same reason, a value that may own something is given a name before it is tested; testing the result of a call directly would leak it.
+* `as name` is for types only. A variant is not a type, so its payload is named instead.
+* A `T ?` is unwrapped first, as everywhere else: `if (val m = queue.poll()) { if (m is Message.Close) { … } }`.
+* **Cost:** one comparison of the tag, plus one for each payload value that is compared.
+
+`is` does not check that the other variants are handled. When two or more matter, use `switch`, so that the compiler reports a variant that is added later.
+
+---
+
+### 24.10 Rules
 
 * Every `switch` must be exhaustive — missing cases are a **compile-time error**
 * `_` wildcard satisfies exhaustiveness and must be the last case
