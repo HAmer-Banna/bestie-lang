@@ -12,8 +12,8 @@ For a few places, use a function that takes the work as a callable:
 
 ```bestie
 fun <R, F impl fn() -> R> timed(name: str, metrics: ptr<Metrics>, f: F): R {
-    val start = Instant.now()
-    defer metrics.val.record(name, Instant.now() - start)
+    val start = monotonic()
+    defer metrics.val.record(name, monotonic() - start)
     return f()
 }
 
@@ -31,16 +31,16 @@ class TimedUserRepository impl UserRepository {
     val ref inner:   UserRepository
     val ref metrics: Metrics
 
-    fun find(id: int): User ? {
-        val start = Instant.now()
-        defer metrics.record("users.find", Instant.now() - start)
+    fun find(id: int): own User ? {
+        val start = monotonic()
+        defer metrics.record("users.find", monotonic() - start)
         return inner.find(id)
     }
 }
 
-val own sql   = SqlUserRepository.new(db: db)
-val own users = TimedUserRepository.new(inner: sql, metrics: metrics)
-val own app   = UserService.new(users: users, mailer: mailer)
+val own sql   = SqlUserRepository.new(db: db.address())
+val own users = TimedUserRepository.new(inner: sql.address(), metrics: metrics.address())
+val own app   = UserService.new(users: users.address(), mailer: mailer.address())
 ```
 
 `UserService` does not change, and `main` shows that the repository is timed. This works only because `UserRepository` is a protocol; behaviour in free functions could not be wrapped this way ([Functions and classes](../functions-and-classes.md)).

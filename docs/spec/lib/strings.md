@@ -4,7 +4,7 @@ This document defines the **Bestie Standard String Library (`bestie.lib.strings`
 
 Core `str` (see `core/types.md` §3) is intentionally minimal — it exposes only raw byte access, codepoint access, length, and iteration. Everything higher-level — **parsing**, **substrings**, **search**, **splitting**, **trimming**, and **case conversion** — lives here.
 
-`bestie.lib.strings` is delivered entirely as **extension functions** on `str` (and a few on `List<str>`). This means:
+`bestie.lib.strings` is delivered entirely as **extension functions** on `str` (and `join`, on sequences of `str`). An `own str` has them all, because it is accepted wherever a `str` is (`core/types.md` §3). This means:
 
 * Core stays small; `str` gains no new fields or built-in methods.
 * The operations still read as methods (`s.toInt()`, `s.trim()`) because extension functions are called with method syntax (`fp.md` §11).
@@ -18,11 +18,11 @@ import bestie.lib.strings
 
 ## 1. Design Principles
 
-1. **`str` is immutable** — every operation returns a **new** `str`; nothing mutates in place.
+1. **Text never changes, and the return type names the cost.** A function that selects part of the text returns a **`str`**: a view, with no copy and no allocation. A function that builds text returns an **`own str`**, which the caller owns.
 2. **Codepoint-aware by default** — indices in this module are **Unicode scalar (codepoint)** indices, not byte offsets. Byte-level access stays in core (`s[i]`, `s[lo..hi]`).
 3. **Parsing is explicit and fallible** — string→value conversions return `T ! ParseError`; there is no silent default.
 4. **No implicit locale** — case conversion uses Unicode default case mapping. Locale-sensitive behavior is out of scope for this module.
-5. **No hidden allocation surprises** — allocation happens only where a new `str` or `List<str>` is produced, and that is always visible at the call site.
+5. **No hidden allocation** — only the functions that return `own str` allocate, once each.
 
 ---
 
@@ -63,7 +63,7 @@ These mirror the total, infallible numeric `n.toStr()` from core — the inverse
 
 ## 3. Substrings and Slicing
 
-`substring` is **codepoint-aware** and returns an owned `str`. Bounds are half-open, matching the `..` convention.
+`substring` is **codepoint-aware** and returns a view. Bounds are half-open, matching the `..` convention.
 
 ```bestie
 fun str.substring(start: int, end: int): str   // [start, end) in codepoints
@@ -76,9 +76,9 @@ Rules:
 
 * Indices are **Unicode scalar** positions, so a substring never splits a multi-byte codepoint.
 * Out-of-range indices (or `start > end`) **panic** — a violated invariant, consistent with core indexing.
-* Because `str` is immutable, the returned `str` may share the backing buffer internally; this is invisible and always safe.
+* The result is a view of the same text: nothing is copied, and it cannot outlive the text it came from. To keep it longer, copy it: `s.take(8).toStr()`.
 
-> For zero-copy **byte-level** windows, use core slicing `s[lo..hi] -> slice<byte>` (`core/types.md` §6). `substring` is the codepoint-correct, owned-`str` counterpart.
+> For zero-copy **byte-level** windows, use core slicing `s[lo..hi] -> slice<byte>` (`core/types.md` §6). `substring` is the codepoint-correct counterpart, and is a view as well.
 
 ---
 
@@ -108,21 +108,25 @@ if (val i = path.indexOf("/")) {
 ## 5. Splitting and Joining
 
 ```bestie
-fun str.split(sep: str):     List<str>
-fun str.splitLines():        List<str>          // splits on \n / \r\n
-fun str.splitWhitespace():   List<str>          // splits on runs of whitespace
-fun List<str>.join(sep: str): str               // inverse of split
+fun str.split(sep: str):     SplitSequence       // each is a Sequence<str>
+fun str.splitLines():        LineSequence        // splits on \n / \r\n
+fun str.splitWhitespace():   WordSequence        // splits on runs of whitespace
+fun <S impl Iterable<str>> S.join(sep: str): own str    // inverse of split
 ```
 
 Rules:
 
+* The three `split` functions return a `Sequence<str>` (`functional.md`): each piece is found when the loop asks for it, and is a view of the original text. **Splitting allocates nothing.**
+* To keep the pieces, copy them, and the cost is written out: `s.split(",").map(p => p.toStr()).toList()` is an `own List<own str>`.
 * `split` on an empty separator is a **compile-time error** (ambiguous) — use `chars()` from core to iterate scalars instead.
-* `split` never drops empty fields silently; `"a,,b".split(",")` yields `["a", "", "b"]`.
-* `join` is an extension on `List<str>` so the pair reads naturally:
+* `split` never drops empty fields silently; `"a,,b".split(",")` yields `"a"`, `""`, `"b"`.
+* `join` works on anything that gives `str` values — a split, an `array<str>`, a `List<own str>` — and allocates once:
 
 ```bestie
-val parts = "a,b,c".split(",")     // ["a", "b", "c"]
-val back  = parts.join("-")         // "a-b-c"
+for (field in line.split(",")) { … }        // field: str, a view of line
+
+val own back = "a,b,c".split(",").join("-")  // "a-b-c"
+defer back.free()
 ```
 
 ---
@@ -133,19 +137,19 @@ val back  = parts.join("-")         // "a-b-c"
 fun str.trim():       str          // both ends
 fun str.trimStart():  str
 fun str.trimEnd():    str
-fun str.padStart(width: int, pad: char): str
-fun str.padEnd(width: int, pad: char):   str
+fun str.padStart(width: int, pad: char): own str
+fun str.padEnd(width: int, pad: char):   own str
 ```
 
-Trimming removes leading/trailing Unicode whitespace. Padding adds `pad` until the string reaches `width` codepoints; a string already at or above `width` is returned unchanged.
+Trimming removes leading/trailing Unicode whitespace. Padding adds `pad` until the string reaches `width` codepoints; a string already at or above `width` is copied unchanged. The `trim` functions return views.
 
 ---
 
 ## 7. Case Conversion
 
 ```bestie
-fun str.toUpper(): str
-fun str.toLower(): str
+fun str.toUpper(): own str
+fun str.toLower(): own str
 ```
 
 Rules:
@@ -158,9 +162,9 @@ Rules:
 ## 8. Other Transformations
 
 ```bestie
-fun str.replace(old: str, new: str): str   // all non-overlapping occurrences
-fun str.repeat(times: int): str            // times >= 0; 0 yields ""
-fun str.reverse(): str                      // reverses by codepoint, not byte
+fun str.replace(old: str, new: str): own str   // all non-overlapping occurrences
+fun str.repeat(times: int): own str            // times >= 0; 0 yields ""
+fun str.reverse(): own str                      // reverses by codepoint, not byte
 fun str.isBlank(): bool                     // empty or only whitespace
 fun str.charCount(): int                    // number of Unicode scalars (O(n))
 ```
@@ -204,11 +208,12 @@ val ok = c.isAscii()
 For building strings in a loop, prefer `StringBuilder` over repeated `+` or `join` to avoid intermediate allocations:
 
 ```bestie
-import bestie.lib.util
+import bestie.lib.utils
 
-var sb = StringBuilder.new()
+val own sb = StringBuilder.new()
+defer sb.free()
 for (part in parts) { sb.append(part) }
-val result = sb.toStr()
+val own result = sb.toStr()
 ```
 
 ---
@@ -245,7 +250,7 @@ Non-parsing operations do not fail: out-of-range substring indices **panic** (in
 `bestie.lib.strings` is:
 
 * **Extension-based** — keeps core `str` minimal while offering method-style ergonomics
-* **Immutable** — every result is a new `str`
+* **Immutable** — a result is a view (`str`) or new text (`own str`), and the signature says which
 * **Codepoint-correct** — indices are Unicode scalars, never byte offsets that split characters
 * **Explicit** — parsing is fallible and visible; absence is `T ?`; allocation is at the call site
 

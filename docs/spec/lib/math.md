@@ -84,15 +84,16 @@ Storage is a single contiguous **row-major** buffer. Index `(r, c)` is `r * cols
 ```bestie
 import bestie.lib.math
 
-val a = Matrix<float64>.zeros(3, 3)
-val b = Matrix<float64>.identity(3)
-val c = Matrix<float64>.new(2, 2, {1.0, 2.0, 3.0, 4.0})  // row-major, length == rows * cols
+val own a = Matrix<float64>.zeros(3, 3)
+val own b = Matrix<float64>.identity(3)
+val own c = Matrix<float64>.new(2, 2, {1.0, 2.0, 3.0, 4.0})  // row-major, length == rows * cols
 ```
 
 Rules:
 
+* `zeros(rows, cols)` and `identity(size)` are named constructors (`core/oop.md` §11.12), because a plain `new(3, 3)` would not say what the elements are
 * `rows` and `cols` must be `> 0` — a zero dimension is a panic (violated invariant)
-* `.of` panics if the literal length is not `rows * cols`
+* `.new` panics if the literal length is not `rows * cols`
 * Out-of-range `get` / `set` is a panic, same as `array<T>`
 
 ### 4.3 Operations
@@ -102,15 +103,15 @@ Higher-level math uses **named methods**, not `*` / `+` overloads (see §5).
 ```bestie
 import bestie.lib.math
 
-val a = Matrix<float64>.identity(3)
-val b = Matrix<float64>.zeros(3, 3)
+val own a = Matrix<float64>.identity(3)
+val own b = Matrix<float64>.zeros(3, 3)
 b.set(0, 1, 2.0)
 
-val c = a.mul(b)          // new matrix; allocation is at this call
-val d = a.add(b)
-val t = a.transpose()
+val own c = try a.mul(b.address())    // new matrix; allocation is at this call
+val own d = try a.add(b.address())
+val own t = a.transpose()
 
-a.mulInPlace(b)           // mutates `a`; no extra allocation
+try a.mulInPlace(b.address())         // mutates `a`; no extra allocation
 ```
 
 Shape mismatches on `mul` / `add` / `mulInPlace` are `! DimensionError` — the sizes are data, not a broken invariant of a single matrix.
@@ -230,8 +231,8 @@ fun mulMod(a: WideUInt<256>, b: WideUInt<256>): WideUInt<256> {
 * **Operators.** `+` `-` `*` `/` `%`, unary `-` on `wideInt`, `==`, and the ordering operators, through the operator protocols (`utils.md` §6) — statically dispatched and inlined. Overflow follows the core integer rules (§3). Explicit forms: `addWrapping(b)`, `subWrapping(b)`, `mulWrapping(b)` for arithmetic modulo 2^BITS, and `addChecked(b)`, `subChecked(b)`, `mulChecked(b)` returning `! OverflowError`.
 * **Bits.** Bitwise operators are not overloadable (`core/lang.md` §15.3), so bit operations are methods: `bitAnd(b)`, `bitOr(b)`, `bitXor(b)`, `bitNot()`, `shiftLeft(n)`, `shiftRight(n)` (arithmetic on `wideInt`), and `bit(i): bool`.
 * **Constant time.** Addition, subtraction, multiplication, the bitwise methods, `==`, and ordering run in time that depends only on `BITS`, never on the values — no branch and no memory access depends on a value. That is the property cryptographic code needs. Division, remainder, and shifts by a value-dependent amount are not constant-time, and say so in their documentation.
-* **Conversions.** `toWideUInt<M>()` / `toWideInt<M>()` widen exactly when `M >= BITS` and narrow to `T ?` otherwise (absent when the value does not fit). From and to core integers: `WideUInt<256>.from(x)` for any core integer `x`, and `toUInt64()`, `toUInt128()` and their signed forms, which narrow to `T ?`.
-* **Text.** `fromHex(s)` and `fromDecimal(s)` return `T ! ParseError` (`strings.md`). In a `const` initializer they are evaluated at compile time: invalid text is a compile-time error, so the constant's type is `T` and no `try` is written. `toHex()` and `toStr()` give text.
+* **Conversions.** `toWideUInt<M>()` / `toWideInt<M>()` widen exactly when `M >= BITS` and narrow to `T ?` otherwise (absent when the value does not fit). From and to core integers: `WideUInt<256>.new(x)` for any core integer `x`, and `toUInt64()`, `toUInt128()` and their signed forms, which narrow to `T ?`.
+* **Text.** `parse(s)` reads decimal digits and `fromHex(s)` reads hexadecimal ones. Both are named constructors that fail with `ParseError` (`strings.md` §10). In a `const` initializer they are evaluated at compile time, and invalid text is a compile-time error (`core/lang.md` §4.1), so no `try` is written. `toHex()` and `toStr()` give text.
 * `WideUInt<128>` has the layout of core's `uint128` and converts to it exactly. Use `uint128` for 128-bit work: it lives in registers and the compiler knows it (`core/types.md` §2.2); `wideUInt` is for widths core does not have.
 
 ### 4b.2 `BigInt` — Arbitrary Precision
@@ -242,7 +243,7 @@ fun mulMod(a: WideUInt<256>, b: WideUInt<256>): WideUInt<256> {
 import bestie.lib.math
 
 val own a = try BigInt.parse("123456789012345678901234567890")
-val own b = BigInt.from(1_000_003)
+val own b = BigInt.new(1_000_003)
 val own r = BigInt.new()                       // zero
 defer a.free()
 defer b.free()
@@ -265,7 +266,7 @@ Rules:
 
 * Operands are `ptr<const BigInt>`, as for any shared `class` (`core/memory.md` §6.3). The result may be one of its own operands: `r.setSum(r.address(), b.address())` is defined.
 * A `set*` method grows `r`'s buffer when the result needs more limbs. That is the one allocation, and it is in the method's name and documentation; running out of memory panics, as for collections. A result never shrinks its buffer unless `shrink()` is called.
-* `BigInt.new()`, `BigInt.from(x)` for any core integer, and `BigInt.parse(s): own BigInt ! ParseError` construct. `toStr()` returns an `own str`. `compareTo(other)` and `equal(other)` make `BigInt` `Comparable` and `Equable` (`utils.md`), so ordering and `==` work, because comparing allocates nothing.
+* `BigInt.new()` gives zero, `BigInt.new(x)` takes any core integer, and `BigInt.parse(s)` reads decimal text, failing with `ParseError`. `toStr()` returns an `own str`. `compareTo` and `equal` make `BigInt` `Comparable` and `Equable` (`utils.md`), so ordering and `==` work, because comparing allocates nothing.
 * `BigInt` does **not** implement `Addable` or the other arithmetic protocols, so `a + b` on it is a compile-time error.
 * It allocates from `heap` (`lib/allocators.md` §4a.3). An allocator-aware form belongs with roadmap item P2.
 * `free()` releases the buffer; ownership rules are those of any `own` class (`core/memory.md` §7).
@@ -280,7 +281,7 @@ import bestie.lib.math
 const PRICE    = Decimal128.parse("19.99")
 const TAX_RATE = Decimal128.parse("0.0825")
 
-val total = PRICE * Decimal128.from(3)         // exactly 59.97
+val total = PRICE * Decimal128.new(3)          // exactly 59.97
 val tax   = (total * TAX_RATE).roundTo(places: 2)
 ```
 
@@ -288,7 +289,7 @@ val tax   = (total * TAX_RATE).roundTo(places: 2)
 * **Operators.** `+` `-` `*` `/`, unary `-`, `==`, and ordering, through the operator protocols. Results are correctly rounded to the format's precision, half to even by default. `+`, `-`, and `*` are exact whenever the result fits the precision, which for currency amounts in `Decimal128` is always.
 * **Rounding is named.** `roundTo(places: int, mode: RoundingMode = RoundingMode.HalfEven)` with `HalfEven`, `HalfUp`, `Down`, `Up`, `Floor`, `Ceiling`. Division that cannot be exact rounds at the precision limit; code that needs cents rounds explicitly.
 * **IEEE behavior.** Overflow gives infinity, invalid operations give NaN; `isNaN()`, `isInfinite()`, and `isFinite()` work as on binary floats. `Decimal128.MAX`, `MIN`, `INFINITY`, and `NAN` exist.
-* **Text and construction.** `parse(s): T ! ParseError` reads decimal text exactly. In a `const` initializer it is evaluated at compile time, as `fromHex` is (§4b.1), so the constant is a plain `T`. `from(x)` takes any core integer exactly. There is deliberately no conversion from a binary float literal: `0.1` as a `float64` is already not `0.1`. `toStr()` prints the exact digits.
+* **Text and construction.** The named constructor `parse(s)` reads decimal text exactly and fails with `ParseError`. In a `const` initializer it is evaluated at compile time, as `fromHex` is (§4b.1), so the constant is a plain `T`. `new(x)` takes any core integer exactly. There is deliberately no constructor from a binary float: `0.1` as a `float64` is already not `0.1`. `toStr()` prints the exact digits.
 * **Cost.** No mainstream CPU computes decimal arithmetic in hardware (IBM POWER aside), so it is implemented in Bestie, without allocation. It is several times slower than binary floating point and gives the same result on every target.
 
 ### 4b.4 Arbitrary-Precision Floats

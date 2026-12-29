@@ -112,7 +112,7 @@ const SERVER_ERROR: HttpStatus = 500 as HttpStatus
 class HttpRequest {
     val version: HttpVersion
     val method:  HttpMethod
-    val path:    str
+    val own path: str
     val own headers: Headers
     val own body:    Reader ?     // absent when the message has no body
 }
@@ -138,7 +138,8 @@ There is **no `HttpBody` type**. A body is a `Reader` from `bestie.api.io`:
 ```bestie
 val own body = move req.body ?: return emptyResponse()
 val own text = TextReader.new(move body, Encoding.Utf8)
-val json = try text.readAll()
+val own json = try text.readAll()
+defer json.free()
 ```
 
 A dedicated `HttpBody` protocol would be `Reader` under another name — one `read` method over a byte buffer. Reusing `Reader` instead means every tool that already works on streams — `copy`, `BufferedReader`, `TextReader` — works on an HTTP body with no adapter:
@@ -174,13 +175,14 @@ class Headers {
 
 An empty set is `Headers.new()`; one parsed from the wire is produced by `accept()` or `send()`.
 
-**Headers are not a `Map<str, str>`.** HTTP permits a field to appear more than once — `Set-Cookie` routinely does, and `Accept-Encoding` and `Via` may — so a map keyed by name silently discards data. This API's first principle is protocol correctness, and a model that cannot represent a valid message fails it.
+**Headers are not a `Map<own str, own str>`.** HTTP permits a field to appear more than once — `Set-Cookie` routinely does, and `Accept-Encoding` and `Via` may — so a map keyed by name silently discards data. This API's first principle is protocol correctness, and a model that cannot represent a valid message fails it.
 
 Rules:
 
 * Field names are matched **case-insensitively** (`Content-Type` and `content-type` are one field) and preserved in the case they were written for HTTP/1.1 serialization. HTTP/2 and HTTP/3 lower-case them on the wire, as those protocols require.
 * `get` returns the first value; `getAll` returns all of them. A caller that treats a possibly-repeated field as single is making that choice visibly.
 * `set` replaces; `add` appends. There is no method that "sets or appends depending on the field", because that would require this API to know which fields repeat.
+* The text that `get`, `getAll`, and `names` return is a view of what `Headers` holds. `set` and `add` copy the text they are given.
 * Values are not parsed. `Content-Type` is a `str`, not a structured media type — parsing belongs above this layer.
 
 ---

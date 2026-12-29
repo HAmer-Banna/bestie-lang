@@ -36,6 +36,12 @@ A collection's ownership of its elements is determined by the element type's `ow
 
 The same rule applies to `List<T>`, `Map<K,V>`, `Deque<T>`, and `PriorityQueue<T>` for both key and value types where applicable.
 
+**Text is always owned here**: `Set<own str>`, `Map<own str, int>`. A plain `str` is a view, and a collection cannot hold one (`core/types.md` §6).
+
+* Adding takes ownership: `names.add(line.toStr())` copies the view, and `names.add("ann")` copies nothing, because constant text can be owned for free (`core/types.md` §3).
+* Looking up takes a view: `ages.get(word)` and `names.contains(word)` never allocate.
+* `names.freeDeep()` frees every text, as for any `own` element. The slice of a `List<own str>` is a `slice<str>`.
+
 ---
 
 ## 1. Supported Collections
@@ -62,14 +68,14 @@ Collection families are PascalCase, like every type that needs an import; core's
 
 ## 2. Construction Model
 
-Every collection is constructed with **`.new(...)`**, the one construction verb in the language (`core/oop.md` §11.1). There is no `.new(...)` and no `.new(...)`.
+Every collection is constructed with **`.new(...)`** (`core/oop.md` §11.1). There is no `.of(...)` and no `.build(...)`: the arguments are the elements, so a named constructor would add nothing (`core/oop.md` §11.12).
 
 ```bestie
 val ls = List<int>.new()                    // empty array-backed list
 val ys = List<int>.new(1, 2, 3, 4, 5)       // from explicit values (varargs init)
 val ll = List<int>.linked.new()             // empty linked list
 val xs = Set<int>.tree.new(1, 2)            // tree-backed set with two elements
-val zs = Map<int,str>.new()                 // hash-backed, empty
+val zs = Map<int, own str>.new()                 // hash-backed, empty
 val dq = Deque<int>.queue.new(1, 2, 3)      // FIFO-restricted deque
 ```
 
@@ -80,7 +86,7 @@ Rules:
 * Construction is explicit; element values are visible at the call site
 * Allocation strategy is known before code generation
 * Growth and reallocation behavior is defined by the selected variation
-* There is no hidden allocation strategy and no second construction verb
+* There is no hidden allocation strategy and no named constructor
 
 ### 2.1 Literals
 
@@ -90,7 +96,7 @@ A collection literal is written with a type annotation naming the target type (`
 val ls : List<int>          = {1, 2, 3}
 val xs : Set<int>           = {1, 2, 3}      // deduplicates
 val ll : List<int>.linked   = {1, 2, 3}
-val m  : Map<int,str>       = {1: "a", 2: "b"}
+val m  : Map<int, own str>       = {1: "a", 2: "b"}
 ```
 
 Without an annotation, `{v, ...}` is an `array<T>` and `{k: v, ...}` is a `Map<K,V>` — core fixes both defaults.
@@ -231,11 +237,11 @@ A variation is written in type position, and **a variation does not convert to i
 ```bestie
 val ll : List<int>.linked = {1, 2, 3}
 
-fun sum(xs: List<int>): int          // array-backed lists only
-sum(ll)                              // ❌ List<int>.linked is not List<int>
+fun sum(xs: ptr<const List<int>>): int     // array-backed lists only
+sum(ll.address())                          // ❌ List<int>.linked is not List<int>
 ```
 
-This is deliberate, and it is what lets a signature promise a cost. `fun binarySearch(xs: List<int>, target: int): int ?` is O(log n) because the parameter type says array-backed; if `List<int>.linked` converted, the same signature would be O(n log n) with nothing in the source saying so. Erasing variations would also force the family type's API down to the intersection of every representation — and `List<T>.linked` supports no slicing at all (§8a.5), so `List<int>` would lose `[lo..hi]` entirely.
+This is deliberate, and it is what lets a signature promise a cost. `fun find(xs: ptr<const List<int>>, target: int): int ?` can promise O(log n) because the parameter type says array-backed; if `List<int>.linked` converted, the same signature would be O(n log n) with nothing in the source saying so. Erasing variations would also force the family type's API down to the intersection of every representation — and `List<T>.linked` supports no slicing at all (§8a.5), so `List<int>` would lose `[lo..hi]` entirely.
 
 **Write generic collection code against a protocol instead**, which is both looser and more useful:
 
@@ -247,7 +253,7 @@ fun <C impl Iterable<int>> sum(xs: C): int {
 }
 ```
 
-That accepts every list variation — and `array<int>`, `slice<int>`, `Set<int>`, and `range<int>` besides, none of which a concrete `List<int>` parameter could ever take. `Iterable<T>` is declared in `bestie.lib.utils` and is cited by core (`core/lang.md` §27). Name a concrete variation only where the cost is part of the contract.
+Called as `sum(ll.address())`, or as `sum(xs[..])` for a slice, that accepts every list variation (`utils.md` §2.3) — and `array<int>`, `slice<int>`, `Set<int>`, and `range<int>` besides, none of which a concrete `List<int>` parameter could ever take. `Iterable<T>` is declared in `bestie.lib.utils` and is cited by core (`core/lang.md` §27). Name a concrete variation only where the cost is part of the contract.
 
 ### 3.4 Conflicting variations
 
@@ -255,7 +261,7 @@ Naming two variations from the same kind is a **compile-time error**, not a last
 
 ```bestie
 Set<int>.hash.tree.new()      // ❌ two representations named
-Map<int,str>.linked.hash.new()  // ❌
+Map<int, own str>.linked.hash.new()  // ❌
 ```
 
 Variations from *different* kinds compose, in any order:
@@ -292,7 +298,7 @@ val ls2 = ls       // ✅ reading and copying are fine
 
 **It is freeze, not persist.** `add` does not return a new collection. A persistent collection would allocate on every call that reads like an update and hand the caller an `own` obligation for each one; making that affordable requires structural sharing, which requires refcounting to know when a shared node dies, and `own` guarantees exactly one owner. There is nothing to share, and no garbage collector to absorb the difference.
 
-This is also why `str` needs no equivalent: `str` has no mutation API at all, so `s + " world"` is a constructor rather than a redirected mutation, and there is nothing for a modifier to remove.
+This is also why `str` needs no equivalent: `str` has no mutation API at all, so `s + " world"` builds new text rather than changing `s`, and there is nothing for a modifier to remove.
 
 **Obtaining one.** Either construct it directly, or freeze a mutable collection with `freeze()`, which consumes ownership:
 
@@ -324,7 +330,7 @@ Collection literals use `{}` syntax and are compile-time parsed with explicit ru
 
 ```bestie
 val a : Set<int> = {1,2,3}
-val b : Map<str,int> = {"a": 1, "b": 2}
+val b : Map<own str, int> = {"a": 1, "b": 2}
 ```
 
 > **A literal does not imply immutability.** A bare `{...}` literal produces a **mutable** collection. The literal only supplies the initial elements; it does not freeze them. A collection is a reference type, so `val` freezes the binding and not the contents — unlike a core `array<T>`, which is a value type and is frozen whole by `val` (`core/types.md` §5.13):
@@ -349,7 +355,7 @@ val b : Map<str,int> = {"a": 1, "b": 2}
 
 ```bestie
 val x : Set<int> = {1,2,2} // ❌ compile-time error
-val y : Map<str,int> = {"a": 1, "a": 2} // ❌ compile-time error
+val y : Map<own str, int> = {"a": 1, "a": 2} // ❌ compile-time error
 ```
 
 ---
@@ -360,14 +366,14 @@ A collection may be declared `const` **only if** it is created via a literal. Th
 
 ```bestie
 const XS : Set<int> = {1,2,3}
-const YS : Map<str,int> = {"x": 1}
+const YS : Map<own str, int> = {"x": 1}
 ```
 
 Invalid:
 
 ```bestie
 const A = Set<int>.new()          // ❌ runtime allocation
-const B = Map<str,int>.new()      // ❌ runtime allocation
+const B = Map<own str, int>.new()      // ❌ runtime allocation
 ```
 
 `const` collections:
@@ -417,7 +423,7 @@ Functional behavior is provided by:
 * Extension functions
 
 ```bestie
-val sum = bestie.lib.functional.fold(xs, 0, (acc: int, x: int) => acc + x)
+val sum = bestie.lib.functional.fold(xs[..], 0, (acc: int, x: int) => acc + x)
 ```
 
 This keeps collections minimal and zero-cost. To chain several operations without building a list at each step, start from `xs.asSequence()` (`functional.md`).
@@ -431,7 +437,7 @@ All collections and `array<T>` (core) implement `Iterable<T>`. The `for/in` loop
 ```bestie
 val arr  : array<int>[]  = {1, 2, 3}
 val ls   : List<int>     = {4, 5, 6}
-val xs   : Set<str>      = {"a", "b", "c"}
+val xs   : Set<own str>      = {"a", "b", "c"}
 val dq   : Deque<int>.queue = Deque<int>.queue.new(7, 8, 9)
 
 for (n in arr) { print(n.toStr()) }
@@ -445,7 +451,7 @@ for (n in dq)  { print(n.toStr()) }
 `Map<K,V>` iterates over `(K, V)` entry pairs. Use tuple destructuring in the `for` header:
 
 ```bestie
-val prices : Map<str, int> = {"apple": 3, "bread": 5}
+val prices : Map<own str, int> = {"apple": 3, "bread": 5}
 
 for ((item, price) in prices) {
     print(item + " costs " + price.toStr())
@@ -559,7 +565,7 @@ protocol Ordered<T> ext Iterable<T> {
 ```
 
 ```bestie
-val scores : Map<str, int>.tree = {"ann": 92, "bob": 85, "cy": 77}
+val scores : Map<own str, int>.tree = {"ann": 92, "bob": 85, "cy": 77}
 
 scores.first()                                    // ("ann", 92)
 for ((name, score) in scores.reversed()) { … }    // cy, bob, ann
@@ -577,7 +583,7 @@ for ((name, score) in scores.reversed()) { … }    // cy, bob, ann
 A map's element is its `(K, V)` entry. The `.immutable` form of an ordered collection is ordered too.
 
 ```
-error: 'Set<str>' has no 'first' — a hash set has no order; use Set<str>.linked or Set<str>.tree
+error: 'Set<own str>' has no 'first' — a hash set has no order; use Set<own str>.linked or Set<own str>.tree
 ```
 
 **Cost.** `first()` and `last()` are O(1), and O(log n) on tree variants. `reversed()` is O(1) and allocates nothing; walking the view costs what walking forward costs.
@@ -658,8 +664,8 @@ val xs : Set<int>  = ls.toSet()         // {1, 2, 3} — duplicates removed
 **`set` → map keys**
 
 ```bestie
-val permissions : Set<str> = {"read", "write", "admin"}
-val access : Map<str, bool> = permissions.asMapKeys(false)
+val permissions : Set<own str> = {"read", "write", "admin"}
+val access : Map<own str, bool> = permissions.asMapKeys(false)
 // {"read": false, "write": false, "admin": false}
 
 access.put("read", true)
@@ -668,10 +674,10 @@ access.put("read", true)
 **`map` → key set and value list**
 
 ```bestie
-val scores : Map<str, int> = {"alice": 92, "bob": 85}
+val scores : Map<own str, int> = {"alice": 92, "bob": 85}
 
-val names  : Set<str>  = scores.keys()     // {"alice", "bob"}
-val values : List<int> = scores.values()   // [92, 85]
+val names  = scores.keys()       // a view of the keys: "alice", "bob"
+val values = scores.values()     // a view of the values: 92, 85
 ```
 
 ### 9.3 Rules

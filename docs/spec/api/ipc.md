@@ -72,7 +72,7 @@ No re-exports. `HandleToken` is defined in `bestie.api.os` (§5.1 there), becaus
 | `LocalListener` | `class` | Owns a bound, listening descriptor. |
 | `SharedMemory` | `class` | Owns a mapping and the handle behind it. Must not be aliased within the process, and `own` enforces that. |
 | `Semaphore` | `class` | Owns a handle to a named kernel object. |
-| `IpcName` | `class` | A validated, portable name for a shared-memory object or semaphore. A `class` only because its `init` is fallible; it holds no handle, and two equal names designate the same object. |
+| `IpcName` | `class` | A validated, portable name for a shared-memory object or semaphore. A `class` because it keeps its own copy of the text, which a `value class` cannot own; it holds no handle, and two equal names designate the same object. |
 | `Audience` | `enum` | A closed set: who besides the creator may open a named object. |
 | `Access` | `enum` | A closed set: read-only or read-write mapping. |
 | `LocalOptions` | `value class` | A settings bundle. Copied by value. |
@@ -90,7 +90,7 @@ Shared memory and semaphores are found by name. Operating systems disagree about
 ```bestie
 class IpcName {
     init(text: str): ! IpcError
-    fun toStr(): str
+    fun toStr(): own str
 }
 ```
 
@@ -100,7 +100,7 @@ Rules:
 * The platform prefix is added by the implementation: `/name` on POSIX, `Local\name` on Windows. The caller never writes it.
 * Names are per-machine, per-user-session on Windows (`Local\`). Reaching the global namespace is privileged and lives in `bestie.api.ipc.windows`.
 
-`IpcName` is a `class` rather than a `value class` only because its `init` is fallible (`core/oop.md` §11.6). It holds no handle and needs no `close()`.
+`IpcName` is a `class` rather than a `value class` because it keeps its own copy of the text (`core/oop.md` §3.2). It holds no handle and needs no `close()`.
 
 ### 5.2 Local Socket Paths
 
@@ -254,10 +254,10 @@ class SharedMemory {
     fun close(): void
 }
 
-fun createShared(name: IpcName, size: uint, audience: Audience): own SharedMemory ! IpcError
-fun openShared(name: IpcName, access: Access): own SharedMemory ! IpcError
+fun createShared(name: ptr<const IpcName>, size: uint, audience: Audience): own SharedMemory ! IpcError
+fun openShared(name: ptr<const IpcName>, access: Access): own SharedMemory ! IpcError
 fun anonymousShared(size: uint): own SharedMemory ! IpcError
-fun removeShared(name: IpcName): void ! IpcError
+fun removeShared(name: ptr<const IpcName>): void ! IpcError
 ```
 
 Rules:
@@ -315,7 +315,7 @@ value class Stats {
     errors:   Atomic<uint64>
 }
 
-fun publishStats(name: IpcName): own SharedMemory ! IpcError {
+fun publishStats(name: ptr<const IpcName>): own SharedMemory ! IpcError {
     val own mem = try createShared(name, sizeOf(Stats), Audience.CurrentUser)
     return mem
 }
@@ -326,7 +326,7 @@ fun countRequest(mem: ptr<SharedMemory>): void ! IpcError {
 }
 
 // In a monitoring process:
-fun readRequests(name: IpcName): uint64 ! IpcError {
+fun readRequests(name: ptr<const IpcName>): uint64 ! IpcError {
     val own mem = try openShared(name, Access.ReadOnly)
     defer mem.close()
     val s = try mem.at<Stats>(0)
@@ -359,9 +359,9 @@ class Semaphore {
     fun close(): void
 }
 
-fun createSemaphore(name: IpcName, initial: uint32, audience: Audience): own Semaphore ! IpcError
-fun openSemaphore(name: IpcName): own Semaphore ! IpcError
-fun removeSemaphore(name: IpcName): void ! IpcError
+fun createSemaphore(name: ptr<const IpcName>, initial: uint32, audience: Audience): own Semaphore ! IpcError
+fun openSemaphore(name: ptr<const IpcName>): own Semaphore ! IpcError
+fun removeSemaphore(name: ptr<const IpcName>): void ! IpcError
 ```
 
 Rules:
@@ -409,7 +409,7 @@ import bestie.api.os.Stdio
 import bestie.api.io.TextReader
 import bestie.api.io.Encoding
 
-fun runWorker(job: str): str ! (IpcError | OsError | ReadError) {
+fun runWorker(job: str): own str ! (IpcError | OsError | ReadError) {
     val own p = try pipe()
     defer p.free()
     val own rd = move p.reader ?: return IpcError.Closed
@@ -425,7 +425,9 @@ fun runWorker(job: str): str ! (IpcError | OsError | ReadError) {
     )
     defer opts.freeDeep()
 
-    val args : array<str>[] = {job, wr.token().toStr()}   // the child parses and adopts the token
+    val own token = wr.token().toStr()                    // the child parses and adopts the token
+    defer token.free()
+    val args : array<str>[] = {job, token}
 
     val own proc = try spawn("/usr/libexec/worker", args[..], opts.address())
     defer proc.free()
@@ -433,9 +435,9 @@ fun runWorker(job: str): str ! (IpcError | OsError | ReadError) {
 
     val own text = TextReader.new(move rd, Encoding.Utf8)
     defer text.close()
-    val report = try text.readAll()     // ends when the child exits or closes its end
-    try proc.wait()
-    return report
+    val own report = try text.readAll() // ends when the child exits or closes its end
+    proc.wait() catch |e| { report.free(); return e }
+    return move report
 }
 ```
 

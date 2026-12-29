@@ -68,6 +68,7 @@ Bestie's elegance has two sources, and neither costs anything at run time.
 | Statements end at a newline (`lang.md`) | A semicolon on every line |
 | `T ?` with `if (val x = …)` and `else` (`fp.md` §3) | Null checks, sentinels, and out-parameters |
 | `if (s is Circle as c)` (`oop.md` §5.5) | A type test, then a cast that repeats the type |
+| `str` for a view of text, `own str` for its owner (`types.md` §3) | `char*` with an unwritten rule about who frees it, or a hidden copy or counter in every string |
 | String templates — `"${name} is ${age}"` | `printf` format strings or `+` chains |
 | Lambdas — `(x: int) => x * 2` (`fp.md`) | Function pointers plus a `void*` context |
 | Extension functions (`fp.md` §11) | Free functions that read inside-out |
@@ -92,7 +93,7 @@ When a feature makes code nicer, it must do so by having the **compiler** do mor
 
 If a convenient operation must cost something — a copy, an allocation, a lock, a system call — that cost is visible where it is paid: `.toList()`, `move`, `freeze()`, `copyFrom`, `resolve()`, `Lock.acquire()`. Nothing allocates or copies behind syntax that looks free.
 
-*In the spec:* slicing never copies, and the copy has a name (`types.md` §6). DNS is a function, never a hidden step in `connect` (`network.md` §5.3). There is no `toArray()` that would have to invent a length (`collections.md` §9).
+*In the spec:* slicing never copies, and the copy has a name (`types.md` §6). Taking a part of a text gives a `str`, a view; a function that builds text says `own str` (`types.md` §3). DNS is a function, never a hidden step in `connect` (`network.md` §5.3). There is no `toArray()` that would have to invent a length (`collections.md` §9).
 
 ### Rule 4 — When both cannot be had, core chooses speed and a higher layer adds the elegance
 

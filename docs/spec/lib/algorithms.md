@@ -231,7 +231,7 @@ Purpose:
 Example:
 
 ```bestie
-val sum = fold(nums, 0, (acc, x) => acc + x)
+val sum = fold(nums[..], 0, (acc, x) => acc + x)
 ```
 
 Rules:

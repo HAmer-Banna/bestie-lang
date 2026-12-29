@@ -132,7 +132,7 @@ Case in Bestie carries facts a reader can check at a glance. For a type, it says
 | ---- | ---------- | -------- |
 | Core built-in types — no import | `lowercase` | `int`, `uint128`, `float16`, `bool`, `char`, `str`, `byte`, `array<T>`, `slice<T>`, `range<T>`, `tuple`, `ptr<T>`, `fn`, `thread`, `global<T>`, `void`, `never` |
 | Every other type — lib, api, user code; classes, protocols, enums, error sets, newtypes, unions, bitfields | `PascalCase` | `List<T>`, `Map<K,V>`, `PriorityQueue<T>`, `Atomic<T>`, `Fiber`, `Decimal128`, `Heap`, `Comparable`, `Ordering`, `IoError`, `Port` |
-| Functions, methods, fields, properties, parameters, module-level `val`, local bindings (including a local `const`) | `camelCase` | `toStr`, `createSlice`, `readUnaligned`, `count`, `heap`, `shutdown` |
+| Functions, methods, named constructors, fields, properties, parameters, module-level `val`, local bindings (including a local `const`) | `camelCase` | `toStr`, `createSlice`, `readUnaligned`, `count`, `heap`, `shutdown` |
 | Module-level `const`, and constants on a type | `UPPER_SNAKE_CASE` | `UART_BASE`, `MAX_RETRIES`, `int32.MAX`, `float64.NAN` |
 | Enum variants and error-set members | `PascalCase` | `Ordering.Relaxed`, `IoError.NotFound` |
 | Type parameters | One capital letter, or `PascalCase` when one letter is unclear; compile-time value parameters in `UPPER_SNAKE_CASE` | `T`, `K`, `V`, `E`, `F`, `N`, `BITS` |
@@ -224,7 +224,7 @@ Any other `\x` sequence is a compile-time error — there are no silently-ignore
 
 ```bestie
 val path = "C:\\config\\app.toml"
-val money = "\$${amount}"           // literal $, then an interpolated value
+val own money = "\$${amount}"       // literal $, then an interpolated value
 ```
 
 **Raw strings** are delimited by `"""`. They span lines, process **no** escapes, and perform **no** interpolation — the text between the delimiters is exactly the value:
@@ -276,7 +276,8 @@ const BUFFER_SIZE: int = MAX_CONNECTIONS * 64   // other consts allowed
 * Other `const` values
 * Arithmetic on `const` values — evaluated at compile time
 * `ptr<T>.fromAddr(u)` with a `const` address — a pointer to a fixed location (`memory.md` §8.7)
-* `@pure` function calls where all arguments are `const` — the call is evaluated at compile time and the result becomes the constant's value
+* `@pure` function calls where all arguments are `const` — the call is evaluated at compile time and the result becomes the constant's value. A constructor marked `@pure`, named or not, counts as such a function (`oop.md` §11.12)
+* When such a call can fail, a failure is a **compile-time error** at the declaration. The constant therefore has the plain type `T`, not `T ! E`, and no `try` is written
 
 **Valid scopes:**
 
@@ -318,7 +319,7 @@ Properties:
 * Preferred default
 * Encourages value-oriented programming
 
-**File-level `val` must have an immutable type** — a naturally immutable type (`immutability.md` §3), an `immutable class`, or an `immutable` collection variation. The built-in storage types `Atomic<T>` and `global<T>` are allowed too, because every access to them is explicit, and so is a `ptr<T>`, whose address is fixed. `var` is forbidden at file scope entirely (§4.3), so this closes the remaining path to shared mutable module state: a file-level `val List<int>` would be a rebinding-proof name pointing at a freely mutable object visible to every function in the file.
+**File-level `val` must have an immutable type** — a naturally immutable type (`immutability.md` §3; a `str` there must be constant text), an `immutable class`, or an `immutable` collection variation. The built-in storage types `Atomic<T>` and `global<T>` are allowed too, because every access to them is explicit, and so is a `ptr<T>`, whose address is fixed. `var` is forbidden at file scope entirely (§4.3), so this closes the remaining path to shared mutable module state: a file-level `val List<int>` would be a rebinding-proof name pointing at a freely mutable object visible to every function in the file.
 
 ```bestie
 val limits : List<int>.immutable = ...   // ✅ mutation API unavailable
@@ -327,7 +328,7 @@ val cache  : List<int>           = ...   // ❌ file-level val must be immutable
 
 > **Two axes of `val` — binding vs. field.** The `val` keyword is used in two distinct positions, and they mean different things:
 > * **`val` binding** (`val x = ...`) — the *binding* cannot be rebound. For a value type the binding *is* the value, so the value is frozen as well, and `.address()` gives a `ptr<const T>`. For a `class` the binding only names the object: the object can still change, and `.address()` gives a `ptr<T>` (`core/memory.md` §8.3).
-> * **`val` field** (`val name: str` in a class / `data class` body) — the *field* itself cannot be mutated after construction. Field-level immutability is defined in `core/oop.md` (field declarations and accessors) and summarized per type in `core/immutability.md`.
+> * **`val` field** (`val own name: str` in a class / `data class` body) — the *field* itself cannot be mutated after construction. Field-level immutability is defined in `core/oop.md` (field declarations and accessors) and summarized per type in `core/immutability.md`.
 >
 > In short: a `val` binding means "this name cannot be rebound"; a `val` field means "this field cannot be mutated." The keyword is the same; the axis is different. Neither can be bypassed by taking an address.
 
@@ -584,7 +585,7 @@ All primitives:
 
 Includes:
 
-* `str` (immutable, UTF-8)
+* `str` (immutable, UTF-8) — a view of text; `own str` is its owner (`types.md` §3)
 * `tuple`
 * `ptr<T>`
 
@@ -664,7 +665,7 @@ Bestie uses the **binding's declared type** to resolve what a `{...}` or `{k: v,
 | Literal form | Inferred type | Example |
 | ------------ | ------------- | ------- |
 | `{v, v, ...}` | `array<T>` | `val s = {1, 2, 3}` → `array<int>` |
-| `{k: v, k: v, ...}` | the default `Map<K,V>` | `val m = {1: "a", 2: "b"}` → `Map<int,str>` |
+| `{k: v, k: v, ...}` | the default `Map<K,V>` | `val m = {1: "a", 2: "b"}` → `Map<int, own str>` |
 
 `{1, 2, 3}` without a type annotation is always an `array<int>`, never a `List` or `Set`. This is intentional: the default is the most efficient, lowest-overhead form.
 
@@ -680,8 +681,8 @@ val b : List<int>    = {1, 2, 3}        // List<int>    — explicit
 val c : Set<int>     = {1, 2, 3}        // Set<int>     — explicit (deduplicates)
 val d : Deque<int>   = {1, 2, 3}        // Deque<int>   — explicit
 
-val e = {1: "a", 2: "b"}               // Map<int,str> — default representation
-val f : Map<int,str>.linked = {1: "a"} // explicit variation (see lib/collections.md)
+val e = {1: "a", 2: "b"}               // Map<int, own str> — default representation
+val f : Map<int, own str>.linked = {1: "a"} // explicit variation (see lib/collections.md)
 ```
 
 The annotation drives the entire resolution — no ambiguity, no implicit coercion between types.
@@ -691,7 +692,7 @@ The annotation drives the entire resolution — no ambiguity, no implicit coerci
 When only a variation needs to change (not the full type), the annotation can target just the variation:
 
 ```bestie
-val g : Map<str,int>.tree = {"x": 1, "y": 2}   // tree-backed map from literal
+val g : Map<own str, int>.tree = {"x": 1, "y": 2}   // tree-backed map from literal
 val h : List<int>.linked  = {1, 2, 3}           // linked list from literal
 ```
 
@@ -700,7 +701,8 @@ val h : List<int>.linked  = {1, 2, 3}           // linked list from literal
 * Without a type annotation, `{v, ...}` **always** resolves to `array<T>` — never `List`, `Set`, or `Deque`
 * Without a type annotation, `{k: v, ...}` **always** resolves to `Map<K,V>` in its default representation
 * The compiler never silently picks a different collection type from a literal — it either uses the annotation or the default
-* A mismatched annotation is a compile-time error: `val x : Set<str> = {"a": 1}` is rejected because a map literal cannot satisfy a `Set<str>` type
+* A mismatched annotation is a compile-time error: `val x : Set<int> = {1: 2}` is rejected because a map literal cannot satisfy a `Set<int>` type
+* A string literal in a collection literal is an `own str` element, with no copy, because constant text can be owned for free (`types.md` §3). In an `array` it is a `str`: `{"a", "b"}` is an `array<str>`
 * Multi-dimensional array literals follow the same rule: `{{1,2},{3,4}}` without annotation infers `array<int>[2][2]`. The literal must be rectangular
 
 ---
@@ -850,32 +852,32 @@ Generic type parameters may be constrained using `ext` and `impl`, consistent wi
 **Protocol constraint:**
 
 ```bestie
-fun <T impl Comparable> sort(xs: List<T>): List<T>
-fun <T impl Hashable> dedupe(xs: List<T>): List<T>
+fun <T impl Comparable> sort(data: slice<var T>): void
+fun <T impl Hashable> dedupe(xs: slice<T>): own List<T>
 ```
 
 **Class constraint:**
 
 ```bestie
-fun <T ext Shape> render(t: T): void
+fun <T ext Shape> render(t: ptr<const T>): void
 ```
 
 **Multiple constraints of the same kind** — comma-separated, no need to repeat the keyword:
 
 ```bestie
-fun <T impl Comparable, Hashable> index(t: T): int
+fun <T impl Comparable, Hashable> index(t: ptr<const T>): int
 ```
 
 **Mixed constraints** — restart with the new keyword:
 
 ```bestie
-fun <T ext Animal impl Printable, Serializable> describe(t: T): str
+fun <T ext Animal impl Printable, Serializable> describe(t: ptr<const T>): own str
 ```
 
 **Multiple type parameters:**
 
 ```bestie
-fun <K impl Hashable, V> lookup(m: Map<K, V>, key: K): V ?
+fun <K impl Hashable, V> lookup(m: ptr<const Map<K, V>>, key: K): V ?
 ```
 
 **Constraints on types and protocols:**
@@ -899,6 +901,7 @@ Rules:
 * A new `impl` / `ext` keyword starts a new group
 * All constraints are AND semantics — every constraint must be satisfied
 * Violations are **compile-time errors**
+* A plain parameter `x: T` is a copy, so the function accepts only copyable types there. `x: ptr<const T>` accepts every type, and is the form for code that only reads (`memory.md` §6.1)
 * No runtime dispatch introduced — still fully monomorphized
 * `stored T` — `T` may be any type except `void`. `stored` goes before the name, as `const` does for a value parameter (§7.2), and applies to that one parameter: `<K impl Hashable, stored V>`. A parameter with an `impl` or `ext` constraint does not take it, because `void` satisfies neither
 
@@ -921,9 +924,9 @@ A type parameter may be named nowhere in the signature except inside another par
 ```bestie
 fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): List<R>
 
-val ys = map(nums, x => x * 2)
-// C = List<int>  — from the argument
-// T = int        — from List<int> impl Iterable<int>
+val own ys = map(nums[..], x => x * 2)     // nums: List<int>
+// C = slice<int> — from the argument
+// T = int        — from slice<int> impl Iterable<int>
 // F = the lambda's own type; its parameter x is typed int from fn(T)
 // R = int        — from the lambda's return type
 ```
@@ -937,7 +940,7 @@ Rules:
 * A cycle among constraints (`<A impl P<B>, B impl Q<A>>`) is a compile-time error, not a fixpoint search.
 * An argument-less call site that leaves a parameter unconstrained requires an explicit type argument; the compiler never guesses a default.
 
-This is the mechanism that makes generic collection code practical. Because collection variations are invariant (`lib/collections.md` §3.3), `fun sum(xs: List<int>)` accepts array-backed lists only; `fun <C impl Iterable<int>> sum(xs: C)` accepts every variation, plus `array<int>`, `slice<int>`, and `range<int>`.
+This is the mechanism that makes generic collection code practical. Because collection variations are invariant (`lib/collections.md` §3.3), `fun sum(xs: ptr<const List<int>>)` accepts array-backed lists only; `fun <C impl Iterable<int>> sum(xs: C)` accepts every variation, passed as `ids.address()`, plus `array<int>`, `slice<int>`, and `range<int>` (`lib/utils.md` §2.3).
 
 ### 7.2 Compile-Time Value Parameters — `const N: int`
 
@@ -1090,12 +1093,16 @@ Embed expressions in string literals with `${}`:
 ```bestie
 val name = "Alice"
 val age  = 30
-val msg  = "Hello ${name}, you are ${age} years old"
+val own msg = "Hello ${name}, you are ${age} years old"    // new text: we own it
+defer msg.free()
+
+println("Hello ${name}")                                   // used once: the compiler frees it
 ```
 
-* The expression is evaluated and converted to `str`
+* Each expression is converted to text and written into the result
+* The result is an `own str`. When every part is a compile-time constant, it is a constant and nothing is allocated
 * Compile-time constant expressions are resolved at compile time
-* No hidden allocation for simple value types
+* One interpolation makes at most one allocation, whatever the number of parts. Text that is only used inside a call needs no name and no `free` (`types.md` §3)
 
 Hosted console I/O (`print`, `println`, `input`, `printf`) lives in `bestie.api.io`. Structured data codecs live in `bestie.lib.format`.
 
@@ -1493,16 +1500,17 @@ An operator on a user-defined type lowers to a **method call**, resolved statica
 | `a %= b` | `a.modAssign(b)` |
 | `a[i]` | `a.get(i)` |
 | `a[i] = v` | `a.set(i, v)` |
-| `a == b` | `a.equal(b)` |
-| `a != b` | `not a.equal(b)` |
-| `a < b` | `a.compareTo(b) < 0` |
-| `a <= b` | `a.compareTo(b) <= 0` |
-| `a > b` | `a.compareTo(b) > 0` |
-| `a >= b` | `a.compareTo(b) >= 0` |
+| `a == b` | `a.equal(b.address())` |
+| `a != b` | `not a.equal(b.address())` |
+| `a < b` | `a.compareTo(b.address()) < 0` |
+| `a <= b` | `a.compareTo(b.address()) <= 0` |
+| `a > b` | `a.compareTo(b.address()) > 0` |
+| `a >= b` | `a.compareTo(b.address()) >= 0` |
 | `f(a, b)` | `f.call(a, b)` — only when `f`'s type declares `impl fn(…)` (`fp.md` §6.7) |
 
 Rules:
 
+* **Comparing never copies.** The right operand of a comparison is passed by address, as a `ptr<const T>`, so `==` and `<` work for a `class` that implements them. When that operand is a value with no name, such as `a == b + c`, the compiler points at its temporary. Arithmetic takes its operand by copy, so it is for copyable types only.
 * **Primitives never lower.** On `int`, `float64`, `char`, `bool`, and `str`, every operator in §15.1 that the type supports is emitted directly as machine instructions. The table applies only to user-defined types.
 * **`ptr<T>` supports only `==`, `!=`, and the ordering operators**, emitted directly as address comparisons (`memory.md` §8.7). It has no arithmetic operators: moving a pointer is `p.offset(n)` and measuring between two is `p.distanceFrom(q)` (`memory.md` §8.5.1 explains why).
 * **Bitwise and logical operators are not overloadable.** The bitwise set is defined on machine integers; `and` / `or` / `not` are boolean control flow whose short-circuiting a method call cannot express. There is no lowering row for them and no protocol to implement.
@@ -1525,7 +1533,7 @@ Rules:
 | `enum` | Same variant, and payloads equal structurally |
 | `class`, `open class`, `abstract class` | **Identity** — the same object, i.e. the same address |
 | `ptr<T>` | Address equality; the pointee is never read (`memory.md` §8.7) |
-| Any type with `impl Equable` | `a.equal(b)` — the manual implementation wins |
+| Any type with `impl Equable` | `a.equal(b.address())` — the manual implementation wins |
 
 This is what backs the claim in `oop.md` §3.1 that a `data class` has structural equality: the compiler derives it, and no import is required.
 
@@ -1589,7 +1597,7 @@ Manual, deterministic memory model:
 * On a **stored slot** (field or collection element): `own` = we free, `ref` = we do not
 * On a **call**: copy a value (`T`), move (`own T`), or point (`ptr<T>`). `class` is not copyable
 * `move` out of an `own T ?` field or element leaves it `absent`; `swap(a, b)` exchanges two places without creating or discharging an ownership obligation (`memory.md` §5.2.1)
-* `slice<T>` and `fn[]` are the two fat views — neither can be stored or outlive what it views
+* `slice<T>`, `str`, and `fn[]` are the three fat views — none can be stored in an object on the heap or outlive what it views. `own str` owns its text (`types.md` §3)
 * First-class explicit low-level operations (`ptr`, FFI, manual free) — no `unsafe` block, just visible intent
 
 See `memory.md`.
@@ -1696,7 +1704,7 @@ It is compile-time lowered. There is no runtime mechanism, no allocation, and no
 ### 23.1 Basic Usage
 
 ```bestie
-fun readConfig(path: str): str ! IoError {
+fun readConfig(path: str): own str ! IoError {
     val f = try file.open(path)
     defer f.close()              // runs on every exit path
 
@@ -1871,14 +1879,14 @@ To take ownership of a payload, **move the value into the `switch`** and bind th
 ```bestie
 enum Job {
     Send(own Request),
-    Log(str),
+    Log(own str),
     Stop
 }
 
 fun handle(own job: Job, outbox: ptr<Outbox>) {
     switch (move job) {
         case Job.Send(val own req) => outbox.val.add(move req)   // req is ours: store it, return it, or free it
-        case Job.Log(val line)     => println(line)
+        case Job.Log(val own line) => { println(line); line.free() }
         case Job.Stop              => shutdown()
     }
 }
@@ -1915,13 +1923,15 @@ class Circle ext Shape { radius: float64 }
 class Rectangle ext Shape { width: float64; height: float64 }
 class Triangle ext Shape
 
-fun describe(s: Shape): str = switch (s) {
+fun describe(s: ptr<const Shape>): own str = switch (s.val) {
     case Circle as c if c.radius > 100.0 => "large circle"
     case Circle as c                     => "circle r=${c.radius}"
     case Rectangle as r                  => "rect ${r.width}x${r.height}"
     case Triangle                        => "triangle"
 }
 ```
+
+The `switch` is on the object, `s.val`. Each name is the same object, read-only here because `s` is a `ptr<const Shape>` (`memory.md` §6.6, §6.7).
 
 * **Sealed hierarchies and sealed protocols** need no `_`: covering every permitted type is exhaustive, and adding a type to the `permits` list turns every `switch` that misses it into a compile-time error. A `case` for a type covers all its subtypes. A base that is not `abstract` can have objects of its own, so it needs a case too.
 * **Open hierarchies** need `case _`, because another module may add a subclass.
@@ -1952,7 +1962,7 @@ if (try proc.wait() is ExitStatus.Exited(0)) { … }      // the payload is comp
 * `is` takes a type (§24.8) or an enum variant. To compare with a value, use `==`; to match a range, or the fields of a `data class` or a tuple, use `switch`.
 * `is` never moves: an `own` payload is borrowed, and `val own` after `is` is a compile-time error. If the test failed, a moved value would be lost with whatever it owned. `switch (move x)` has a case for every variant, so use it to take the payload (§24.7). For the same reason, a value that may own something is given a name before it is tested; testing the result of a call directly would leak it.
 * `as name` is for types only. A variant is not a type, so its payload is named instead.
-* A `T ?` is unwrapped first, as everywhere else: `if (val m = queue.poll()) { if (m is Message.Close) { … } }`.
+* A `T ?` is unwrapped first, as everywhere else: `if (val m = parser.next()) { if (m is Message.Close) { … } }`.
 * **Cost:** one comparison of the tag, plus one for each payload value that is compared.
 
 `is` does not check that the other variants are handled. When two or more matter, use `switch`, so that the compiler reports a variant that is added later.
@@ -2135,8 +2145,8 @@ What it does do is **freeze the name**. A symbol that a normative core rule depe
 | `add` `sub` `mul` `div` `mod` `neg` | §15.3 — operator lowering | `bestie.lib.utils` |
 | `addAssign` `subAssign` `mulAssign` `divAssign` `modAssign` | §15.3 — compound assignment lowering | `bestie.lib.utils` |
 | `get(index)` / `set(index, value)` | §15.3 — `a[i]` and `a[i] = v` | `bestie.lib.utils` |
-| `equal(other): bool` | §15.3, §15.4 — `==` and `!=` | `bestie.lib.utils` (`Equable<T>`) |
-| `compareTo(other): int` | §15.3 — `<` `<=` `>` `>=`; §9.4 — `range<T>` bounds | `bestie.lib.utils` (`Comparable<T>`) |
+| `equal(other: ptr<const T>): bool` | §15.3, §15.4 — `==` and `!=` | `bestie.lib.utils` (`Equable<T>`) |
+| `compareTo(other: ptr<const T>): int` | §15.3 — `<` `<=` `>` `>=`; §9.4 — `range<T>` bounds | `bestie.lib.utils` (`Comparable<T>`) |
 | `hash(): int` | §5.4 — default `Map` literal inference | `bestie.lib.utils` (`Hashable<T>`) |
 | `List<T>` | §5.3, §5.4 — literal type annotation | `bestie.lib.collections` |
 | `Map<K,V>` | §5.3, §5.4 — default inference for `{k: v}` literals | `bestie.lib.collections` |

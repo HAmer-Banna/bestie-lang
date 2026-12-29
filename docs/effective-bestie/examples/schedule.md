@@ -24,7 +24,7 @@ It is an **in-process** scheduler. It is not a distributed task queue like Celer
 | Depends on | For |
 | ---------- | --- |
 | `core` | Processors, `T ! E`, ownership |
-| `bestie.lib.concurrency` | Fibers, `Fiber.sleep`, cancellation |
+| `bestie.lib.concurrency` | Fibers, `sleep`, cancellation |
 | `bestie.lib.datetime` | `Instant`, `Duration`, `TimeZone` |
 
 ## 1. Declaring Jobs
@@ -37,21 +37,21 @@ class Maintenance {
     val ref mailer:   Mailer
 
     @Every("5m")
-    fun expireSessions(): void ! DbError {
-        try sessions.deleteExpired(Instant.now())
+    fun expireSessions(ctx: ptr<JobContext>): void ! DbError {
+        try sessions.deleteExpired(ctx.val.startedAt)
     }
 
     @Scheduled(cron = "0 0 7 * * MON-FRI", zone = "Europe/Berlin")
     @Retry(times = 3, backoff = "30s")
     fun sendDigest(ctx: ptr<JobContext>): void ! MailError {
-        try mailer.sendDailyDigest(since: ctx.val.previousRun ?: Instant.now() - Duration.new(86_400 as Seconds))
+        try mailer.sendDailyDigest(since: ctx.val.previousRun ?: ctx.val.startedAt - Duration.new(86_400 as Seconds))
     }
 }
 
 fun main() {
     val own sessions = SessionStore.new(db: openDb())
     val own mailer   = Mailer.new(smtp: smtpConfig())
-    val own jobs     = Maintenance.new(sessions: sessions, mailer: mailer)
+    val own jobs     = Maintenance.new(sessions: sessions.address(), mailer: mailer.address())
 
     val own scheduler = Scheduler.new()
     scheduler.onFailure((run: ptr<const JobRun>) => log("job ${run.val.name} failed: ${run.val.error}"))
@@ -101,7 +101,7 @@ A run-time cron string can be wrong, so `scheduler.cron` returns `void ! CronErr
 
 ## 4. Execution Model
 
-* `scheduler.start()` starts one fiber that sleeps until the next due run (`Fiber.sleep`). It does not poll.
+* `scheduler.start()` starts one fiber that sleeps until the next due run (`sleep`). It does not poll.
 * Each run executes in its own fiber, so a slow job never delays another job's start.
 * **Intervals** (`@Every`) are measured on the monotonic clock, from the start of one run to the start of the next. Changing the system time does not move them.
 * **Cron** schedules follow the wall clock in their zone. When a daylight-saving change skips a time, that run happens at the first valid time after it. When a time repeats, the run happens once, at its first occurrence.
@@ -122,7 +122,7 @@ A run-time cron string can be wrong, so `scheduler.cron` returns `void ! CronErr
 | `Skip` | Wait for the next scheduled time |
 | `CatchUp` | Run every missed time, in order |
 
-**`JobContext`** gives a run its scheduled time, the actual start time, `previousRun: Instant ?` (absent on the first run), the attempt number under `@Retry`, and the `CancellationToken` that `@Timeout` and `shutdown` use.
+**`JobContext`** gives a run its scheduled time, the actual start time as `startedAt: Instant`, `previousRun: Instant ?` (absent on the first run), the attempt number under `@Retry`, and the `CancellationToken` that `@Timeout` and `shutdown` use.
 
 ## 5. Failures
 
@@ -174,7 +174,7 @@ fun Scheduler.mount(c: ptr<Maintenance>) {
              c, Maintenance_sendDigest)
 }
 
-const CRON_0 = CronSchedule.parsed(…)    // the expression, already parsed into bit sets
+const CRON_0 = CronSchedule.new(…)       // the bit sets, already parsed from the expression
 ```
 
 Cron expressions are parsed at compile time into bit sets, so finding the next run time is a few bit operations with no string parsing at run time.

@@ -58,7 +58,7 @@ errors IoError {
 
 ```bestie
 fun parse(s: str): int ! ParseError         // returns int or ParseError
-fun readFile(path: str): str ! IoError      // returns str or IoError
+fun readFile(path: str): own str ! IoError  // returns the text or IoError
 fun process(s: str): void !                  // error type inferred from body
 ```
 
@@ -334,7 +334,7 @@ Assertions are active in `debug` and `safe` builds, elided in `release`.
 See `lang.md` §23 for the full `defer` specification.
 
 ```bestie
-fun readConfig(path: str): str ! IoError {
+fun readConfig(path: str): own str ! IoError {
     val f = try file.open(path)
     defer f.close()              // runs on every exit path
     return try f.readAll()

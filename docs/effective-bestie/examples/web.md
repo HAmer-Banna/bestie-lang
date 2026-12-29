@@ -42,11 +42,11 @@ import example.web
 
 data class UserDto {
     id: int
-    email: str
+    own email: str
 }
 
 data class CreateUser {
-    email: str
+    own email: str
 }
 
 @Controller("/users")
@@ -54,32 +54,34 @@ class UserController {
     val ref service: UserService
 
     @Get("/{id}")
-    fun get(@Path id: int): UserDto ? {
+    fun get(@Path id: int): own UserDto ? {
         return service.find(id)                 // absent → 404
     }
 
     @Get("/")
-    fun list(@Query page: int ?): List<UserDto> {
+    fun list(@Query page: int ?): own List<own UserDto> {
         return service.page(page ?: 1)
     }
 
     @Post("/")
     @Roles("admin")
-    fun create(@Body req: CreateUser): UserDto ! UserError {
-        return try service.create(req.email)
+    fun create(@Body req: ptr<const CreateUser>): own UserDto ! UserError {
+        return try service.create(req.val.email)
     }
 }
 
+const ADDRESS = SocketAddress.parse("0.0.0.0:8080")     // a mistake here is a compile-time error
+
 fun main() {
     val own service = UserService.new(db: openDb())
-    val own users   = UserController.new(service: service)
+    val own users   = UserController.new(service: service.address())
 
     val own app = App.new()
     app.use(RequestLog.new())
     app.onError((e: UserError) => Response.status(409, e.toStr()))
     app.mount(users.address())
 
-    app.listen(SocketAddress.parse("0.0.0.0:8080")) catch |e| panic(e.toStr())
+    app.listen(ADDRESS) catch |e| panic(e.toStr())
 }
 ```
 
@@ -96,7 +98,7 @@ All are declared annotations with processors in `example.web` (`core/annotations
 | `@Path` | parameter | Binds the path segment `{name}` with the parameter's name |
 | `@Query` | parameter | Binds the query value with the parameter's name. `T ?` makes it optional |
 | `@Header(name: str)` | parameter | Binds a request header. `T ?` makes it optional |
-| `@Body` | parameter | Decodes the body as JSON into the parameter's type |
+| `@Body` | parameter | Decodes the body as JSON. The parameter is a `ptr<const T>`: the generated code owns the value and frees it after the call. Write `own T` to keep it |
 | `@Auth` | class or method | The route requires an authenticated principal |
 | `@Roles(roles: str...)` | class or method | The route requires one of the roles |
 
@@ -114,7 +116,7 @@ A parameter of type `ptr<Request>` receives the request itself, and one of type 
 
 | Handler returns | Response |
 | --------------- | -------- |
-| A serializable `T` | `200` with a JSON body |
+| A serializable `T` | `200` with a JSON body. A value that owns something is freed once it is written |
 | `T ?` | `200` with `T`, or `404` when absent |
 | `T ! E` | `200` with `T`, or the response `app.onError` maps `E` to; `500` if no mapping is registered |
 | `own Response` | Exactly that response |
@@ -138,7 +140,8 @@ fun App.mount(c: ptr<UserController>) {
 fun UserController_get(c: ptr<UserController>, req: ptr<Request>): own Response {
     val id = req.val.pathParam(0).toInt() catch |e| return Response.badRequest("id")
     val dto = c.val.get(id) ?: return Response.notFound()
-    return Response.json(dto)
+    defer dto.freeDeep()
+    return Response.json(dto.address())
 }
 ```
 
@@ -153,9 +156,9 @@ protocol Middleware {
 
 class RequestLog impl Middleware {
     fun handle(req: ptr<Request>, route: ptr<const RouteInfo>, next: Next): own Response {
-        val start = Instant.now()
+        val start = monotonic()
         val own res = next.call(req)
-        log("${req.val.method} ${req.val.path} ${res.status} ${Instant.now() - start}")
+        log("${req.val.method} ${req.val.path} ${res.status} ${monotonic() - start}")
         return move res
     }
 }
@@ -183,10 +186,13 @@ Controllers are shared by every request, through the `ptr` given to `app.mount`.
 For a small service, routes can be registered with lambdas:
 
 ```bestie
+const VERSION = "1.4.0"
+const LOCAL   = SocketAddress.parse("127.0.0.1:8080")
+
 val own app = App.new()
-app.get("/health", req => Response.text("ok"))
-app.get("/time",   req => Response.json(Instant.now().toStr()))
-app.listen(SocketAddress.parse("127.0.0.1:8080")) catch |e| panic(e.toStr())
+app.get("/health",  req => Response.text("ok"))
+app.get("/version", req => Response.text(VERSION))
+app.listen(LOCAL) catch |e| panic(e.toStr())
 ```
 
 Both styles share the router, middleware, and execution model.
@@ -194,7 +200,7 @@ Both styles share the router, middleware, and execution model.
 ## 8. Also Included
 
 * **Static files** — `app.static("/assets", Path.new("public"))`, with `ETag` and range requests.
-* **Server-sent events** — a handler may return `own SseStream`; each `send` writes one event, and `SseStream.new(move sub, q => json.serialize(q))` sends every value of a `Broadcast` subscription (`lib/concurrency.md` §10.5). When the client disconnects, the response closes the subscription.
+* **Server-sent events** — a handler may return `own SseStream`; each `send` writes one event, and `SseStream.new(move sub, q => json.serialize(q.address()))` sends every value of a `Broadcast` subscription (`lib/concurrency.md` §10.5). When the client disconnects, the response closes the subscription.
 * **Testing** — `TestClient` sends requests to an `App` in-process without a socket, for use with `bestie.lib.test`.
 
 Server-rendered HTML templates are left out.

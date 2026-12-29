@@ -1,6 +1,6 @@
 # bestie.lib.regex — Regular Expressions
 
-This document defines **`bestie.lib.regex`**, Bestie's regular-expression library: one type, `Regex`, and the small set of types its matches return.
+This document defines **`bestie.lib.regex`**, Bestie's regular-expression library: `Regex`, its counterpart `BytesRegex` for input that is not text (§6), and the small set of types their matches return.
 
 ```bestie
 import bestie.lib.regex
@@ -14,7 +14,7 @@ It sits beside `bestie.lib.strings` (`strings.md`) and deliberately does not rep
 
 1. **Linear time, always.** Matching takes time proportional to the pattern size times the input length, for every pattern and every input. There is no backtracking engine, so there is no catastrophic backtracking and no ReDoS. A gateway can match a user-supplied pattern against a user-supplied body without a timeout. This rules out backreferences and lookaround (§3.3).
 2. **Compile once, at compile time when possible.** A pattern in a `const` is parsed, checked, and compiled to an automaton by the compiler. A bad pattern is a compile-time error, and the program carries the finished tables in read-only memory (§2.1). This is `vision.md` Rule 2: the convenience comes from the compiler.
-3. **Matches are views, not copies.** A match refers to the input it was found in. Getting the matched text allocates nothing (§4). Allocation happens only where a new `str` or `List<str>` is built, and those calls say so in their name.
+3. **Matches are views, not copies.** A match refers to the input it was found in. Getting the matched text allocates nothing (§4). Allocation happens only where new text or a list is built, and those calls say so in their name.
 4. **One spelling per idea.** Flags are written inline in the pattern (`(?i)`). Replacement is a literal `str` or a lambda, never a template language with its own escape rules (§5). Regex operations are methods on `Regex`, never overloads of the `str` operations in `strings.md` (§7).
 5. **Freestanding.** The library uses no OS. A `const` regex matches with no allocator at all, so it works in a kernel or on a microcontroller.
 
@@ -31,7 +31,7 @@ const DATE  = Regex.compile("""(\d{4})-(\d{2})-(\d{2})""")
 const IDENT = Regex.compile("""[A-Za-z_][A-Za-z0-9_]*""")
 ```
 
-`Regex.compile` is `@pure`, so a call whose argument is a constant is evaluated by the compiler (`lang.md` §4.1). The result is a constant object in `.rodata`, as a `const` collection is (`collections.md` §5.2):
+`Regex.compile` is a named constructor (`core/oop.md` §11.12) marked `@pure`, so a call whose argument is a constant is evaluated by the compiler (`core/lang.md` §4.1). The result is a constant object in `.rodata`, as a `const` collection is (`collections.md` §5.2):
 
 * A syntax error, or a feature outside §3, is a **compile-time error** at the declaration.
 * The pattern is compiled to a **full DFA** and stored in `.rodata`. Matching is a table walk with no allocation and no warm-up.
@@ -43,8 +43,10 @@ Write patterns as raw strings (`"""…"""`, `lang.md` §3.1.6). Raw strings proc
 ### 2.2 Runtime Patterns
 
 ```bestie
-fun Regex.compile(pattern: str): own Regex ! RegexError
-fun Regex.compile(pattern: str, limits: RegexLimits): own Regex ! RegexError
+class Regex {
+    @pure public init compile(pattern: str): ! RegexError
+    @pure public init compile(pattern: str, limits: RegexLimits): ! RegexError
+}
 ```
 
 A pattern known only at run time, from configuration or a user, is compiled when the program reaches it:
@@ -141,25 +143,25 @@ An excluded feature in a `const` pattern is a compile-time error. In a runtime p
 | `re.capturesAll(s: str)` | lazy iterator over `Captures` | ❌ |
 | `re.matchesWhole(s: str)` | `bool` — the pattern matches the entire input, as if anchored | ❌ |
 | `re.split(s: str)` | lazy iterator over `str` pieces between matches | ❌ |
-| `re.replaceFirst(s, …)` / `re.replaceAll(s, …)` | `str` (§5) | ✅ the result |
+| `re.replaceFirst(s, …)` / `re.replaceAll(s, …)` | `own str` (§5) | ✅ the result |
 
 `isMatch` is the fastest form: it stops at the first match, and it skips capture tracking entirely. Use it when you need only yes or no.
 
-The iterators are lazy and allocate nothing; they are walked with `for/in`. To keep the results, collect them by name: `re.split(s).toList()` (`collections.md` §9). The cost is visible at the call site (`vision.md` Rule 3).
+The iterators are lazy and allocate nothing; they are walked with `for/in`. To keep the results after the input is freed, copy the text: `re.split(s).map(p => p.toStr()).toList()`. The cost is visible at the call site (`vision.md` Rule 3).
 
 ```bestie
 for (m in IDENT.findAll(source)) {
-    symbols.add(m.text)
+    symbols.add(m.text.toStr())        // symbols: List<own str>
 }
 ```
 
 ### 4.2 `Match` and `Captures`
 
-`Match` and `Captures` are small value types. Their text is a `str` that shares the input's buffer, which is always safe because `str` is immutable (`strings.md` §3), so a match may be kept after the input binding is gone.
+`Match` and `Captures` are small value types. Their text is a `str`, a view of the input, so both types are views themselves (`core/types.md` §6): they cannot outlive the input, and the compiler checks it. To keep the text longer, write `m.text.toStr()`.
 
 ```bestie
 value class Match {
-    val text:      str     // the matched text — shares the input's buffer, no copy
+    val text:      str     // the matched text — a view of the input, no copy
     val byteStart: int     // byte offset of the first matched byte
     val byteEnd:   int     // byte offset one past the last matched byte
 }
@@ -201,39 +203,39 @@ if (val c = KV.captures(line)) {
 ## 5. Replacement
 
 ```bestie
-fun Regex.replaceFirst(s: str, with: str): str
-fun Regex.replaceAll(s: str, with: str): str
-fun <F impl fn(Captures) -> str> Regex.replaceFirst(s: str, with: F): str
-fun <F impl fn(Captures) -> str> Regex.replaceAll(s: str, with: F): str
+fun Regex.replaceFirst(s: str, with: str): own str
+fun Regex.replaceAll(s: str, with: str): own str
+fun <F impl fn(Captures) -> own str> Regex.replaceFirst(s: str, with: F): own str
+fun <F impl fn(Captures) -> own str> Regex.replaceAll(s: str, with: F): own str
 ```
 
 * A `str` replacement is **literal**. `$1` in it is a dollar sign and a one, nothing more.
-* To use the groups, pass a lambda and build the text with core string interpolation:
+* To use the groups, pass a lambda and build the text with core string interpolation. Each piece of text it returns is copied into the result and freed:
 
 ```bestie
 // 2026-11-01 → 01/11/2026
-val us = DATE.replaceAll(text, c => "${c[3]}/${c[2]}/${c[1]}")
+val own us = DATE.replaceAll(text, c => "${c[3]}/${c[2]}/${c[1]}")
 
 // mask all but the last four digits of every card-like number
 const CARD = Regex.compile("""\d{12}(\d{4})""")
-val masked = CARD.replaceAll(log, c => "************${c[1]}")
+val own masked = CARD.replaceAll(log, c => "************${c[1]}")
 ```
 
-Other libraries have a replacement template language (`$1`, `${name}`, `\1`) with its own escaping rules, and it clashes with Bestie's `${…}` interpolation. Interpolation already exists in core, a lambda is inlined because it is a generic `F` (`fp.md`), and so there is nothing for a template language to add. If the regex never matches, the result is the input `str` itself, with no copy.
+Other libraries have a replacement template language (`$1`, `${name}`, `\1`) with its own escaping rules, and it clashes with Bestie's `${…}` interpolation. Interpolation already exists in core, a lambda is inlined because it is a generic `F` (`fp.md`), and so there is nothing for a template language to add. If the regex never matches, the result is a copy of the input. When that is common, ask `isMatch` first.
 
 ---
 
 ## 6. Matching Bytes
 
-Protocol parsers, log scanners, and binary formats often hold bytes that are not valid UTF-8. `Regex.compileBytes` builds a regex that matches a `slice<byte>`:
+Protocol parsers, log scanners, and binary formats often hold bytes that are not valid UTF-8. A `BytesRegex` matches a `slice<byte>`:
 
 ```bestie
-const STATUS = Regex.compileBytes("""^HTTP/1\.[01] (\d{3}) """)
+const STATUS = BytesRegex.compile("""^HTTP/1\.[01] (\d{3}) """)
 
 if (val c = STATUS.captures(buf[..n])) { … }
 ```
 
-In a bytes regex, `.` and negated classes match **any byte**, Unicode classes (`\p{…}`) are an error, and matches return `slice<byte>` instead of `str`. Everything else — linear time, `const` compilation, views not copies — is the same. A bytes regex and a text regex are different types, so passing a `str` to one built for bytes is a compile-time error.
+In a `BytesRegex`, `.` and negated classes match **any byte**, Unicode classes (`\p{…}`) are an error, and matches return `slice<byte>` instead of `str`. Everything else — linear time, `const` compilation, views not copies — is the same. `BytesRegex` and `Regex` are different types, so passing a `str` to one built for bytes is a compile-time error.
 
 ---
 
@@ -241,7 +243,7 @@ In a bytes regex, `.` and negated classes match **any byte**, Unicode classes (`
 
 Both libraries search, split, and replace. The rule is simple: **a `str` argument is always literal, and a `Regex` is always a pattern.** Nothing in Bestie interprets a `str` as a regex.
 
-That rules out Java's best-known trap — `"a.b".split(".")` returns an empty array, because Java's `split` reads its argument as a regex. In Bestie, `"a.b".split(".")` is `["a", "b"]`, and splitting on a pattern means writing a `Regex`.
+That rules out Java's best-known trap — `"a.b".split(".")` returns an empty array, because Java's `split` reads its argument as a regex. In Bestie, `"a.b".split(".")` gives `"a"` and `"b"`, and splitting on a pattern means writing a `Regex`.
 
 | Task | Use | Why |
 | ---- | --- | --- |
@@ -293,6 +295,6 @@ Rules for the two libraries:
 
 * `Regex` is linear-time for every pattern and every input, so it is safe on untrusted data.
 * A `const` regex is checked and compiled by the compiler, stored in `.rodata`, and matched with no allocation — usable in freestanding code.
-* Matches are views with byte offsets; text comes out as `str` with no copy.
+* Matches are views with byte offsets; text comes out as a `str`, a view of the input.
 * Replacement uses a literal `str` or a lambda with core interpolation.
 * `strings.md` handles literals, `regex.md` handles patterns, and no `str` is ever silently treated as a pattern.

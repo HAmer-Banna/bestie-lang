@@ -12,12 +12,12 @@ import example.rows
 @Table("users")
 data class User {
     @Id id: int64
-    email: str
-    @Column("full_name") name: str ?
+    own email: str
+    @Column("full_name") own name: str ?
 }
 ```
 
-A nullable column is a `T ?` field. SQL `NULL` is absence in `bestie.api.db` (§5.2 there), so nothing else is needed.
+A nullable column is a `T ?` field. SQL `NULL` is absence in `bestie.api.db` (§5.2 there), so nothing else is needed. The text is `own`, because a `User` outlives the row it was read from; that makes `User` move-only (`core/memory.md` §4.4).
 
 ## 2. What Is Generated
 
@@ -28,7 +28,8 @@ The `@Table` processor (`core/metaprogramming.md` §3) emits plain functions bes
 
 const USER_COLUMNS = "id, email, full_name"
 
-fun userFromRow(row: ptr<Row>): User ! DbError {
+fun userFromRow(row: ptr<Row>): own User ! DbError {
+    // strColumn copies the text out of the row and returns an own str
     return User.new(
         id:    try int64Column(row, "id"),
         email: try strColumn(row, "email"),
@@ -36,8 +37,8 @@ fun userFromRow(row: ptr<Row>): User ! DbError {
     )
 }
 
-fun insertUser(conn: ptr<DbConnection>, u: User): void ! DbError { … }
-fun findUserById(conn: ptr<DbConnection>, id: int64): User ? ! DbError { … }
+fun insertUser(conn: ptr<DbConnection>, u: ptr<const User>): void ! DbError { … }
+fun findUserById(conn: ptr<DbConnection>, id: int64): own User ? ! DbError { … }
 ```
 
 * The object is built with `User.new`, so its rules are checked as for any other object.
@@ -47,18 +48,25 @@ fun findUserById(conn: ptr<DbConnection>, id: int64): User ? ! DbError { … }
 ## 3. Using It
 
 ```bestie
-fun activeUsers(conn: ptr<DbConnection>): own List<User> ! DbError {
+fun activeUsers(conn: ptr<DbConnection>): own List<own User> ! DbError {
     val noArgs : array<DbValue>[0]
     val own cur = try conn.val.execute(
         "SELECT ${USER_COLUMNS} FROM users WHERE active", noArgs[..])
     defer cur.close()
 
-    val own users = List<User>.new()
-    try for (row in cur) {
-        defer row.freeDeep()
-        users.add(try userFromRow(row.address()))
+    val own users = List<own User>.new()
+    readUsers(cur.address(), users.address()) catch |e| {
+        users.freeDeep()                    // the rows read so far
+        return e
     }
     return move users
+}
+
+fun readUsers(cur: ptr<DbCursor>, users: ptr<List<own User>>): void ! DbError {
+    try for (row in cur.val) {
+        defer row.freeDeep()
+        users.val.add(try userFromRow(row.address()))
+    }
 }
 ```
 

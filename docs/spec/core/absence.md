@@ -63,19 +63,19 @@ Kotlin code sometimes makes everything nullable and chains `?.` through it, whic
 ```bestie
 fun find(id: int): User ?                // a partial function: a user, or nothing
 fun connect(host: str, port: int ?)      // an optional parameter
-val token: str ?                         // an optional field or binding
+val port: int ?                          // an optional field or binding
 ```
 
 * `T ?` is core syntax, sealed with the rest of core. There is no `option<T>` or `Optional<T>`; `T ?` is the only spelling.
-* `?` binds to the type immediately before it: `List<str ?>` is a list of optional strings, `List<str> ?` an optional list.
+* `?` binds to the type immediately before it: `List<int ?>` is a list of optional integers, `List<int> ?` an optional list.
 * `T ? ?` is legal (an optional optional) but rarely useful; each level costs one niche or one tag (§7).
 * `T ? ! E` — a value, a clean absence, or a failure — is legal and costs nothing extra. `T ! E ?` is not a type (`types.md` §8.4).
 
 **Presence needs no constructor.** A `T` is accepted wherever a `T ?` is expected:
 
 ```bestie
-var token: str ? = absent
-token = "abc123"                         // present
+var port: int ? = absent
+port = 8080                              // present
 ```
 
 **`absent`** is the absent value, a contextual keyword valid only where a `T ?` is expected. It is not a null literal: it has no type of its own, cannot be stored in a `T`, cannot be compared with `==`, and cannot be dereferenced. In a function returning `T ?`, a bare `return` means the same as `return absent`.
@@ -116,7 +116,7 @@ Rules:
 
 ```bestie
 val city  = user?.address?.city                    // str ?
-val upper = name?.toUpper()                        // str ?
+val own upper = name?.toUpper()                    // own str ?
 val n     = this.queue?.size()                     // int ?
 ```
 

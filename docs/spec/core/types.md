@@ -10,13 +10,13 @@ It answers questions such as:
 Bestie core types behave like **zero-cost value classes** from the programmer's point of view:
 
 ```bestie
-val a: str = 5.toStr()
-val b: str = true.toStr()
-val c: str = 'A'.toStr()
+val a: int64   = 5.toInt64()
+val b: float64 = 5.toFloat64()
+val c: int32   = 'A'.toInt32()
 ```
 
 These method calls do **not** imply heap allocation, object headers, or runtime dispatch.
-They are compile-time known operations lowered directly by the compiler.
+They are compile-time known operations lowered directly by the compiler. The one exception says so in its type: `toStr()` builds text, so it returns an `own str` (§3).
 
 `ptr<T>` is intentionally excluded from this document.
 Raw pointer semantics are defined in `memory.md`.
@@ -63,7 +63,7 @@ Method naming follows the target type:
 * `toUInt8()`, `toUInt16()`, `toUInt32()`, `toUInt64()`, `toUInt128()`, `toUInt()`
 * `toFloat16()`, `toFloat32()`, `toFloat64()`, `toFloat()`
 * `toByte()` when converting to the `byte` alias
-* `toStr()` for textual conversion
+* `toStr()` for textual conversion — an `own str`, on every type (§3)
 
 Rules:
 
@@ -76,7 +76,7 @@ Example:
 
 ```bestie
 val a: int64 = 5.toInt64()
-val b: str   = 5.toStr()
+val own b    = 5.toStr()          // own str
 val c = try userInput.toUInt8()
 ```
 
@@ -118,7 +118,7 @@ Example:
 
 ```bestie
 val n: int = -42
-val s = n.toStr()          // core
+val own s = n.toStr()      // core
 val big = n.toInt64()      // core
 ```
 
@@ -177,7 +177,7 @@ Example:
 
 ```bestie
 val raw: byte = 0x41
-val text = raw.toStr()     // core
+val own text = raw.toStr() // core
 ```
 
 ---
@@ -306,16 +306,89 @@ The **operators** are the part that must never move, and they stay.
 
 ## 3. `str`
 
-`str` is Bestie's built-in immutable UTF-8 string type.
+`str` is Bestie's built-in UTF-8 string type. Text never changes once it exists. There are two ways to hold it, and the type says which:
 
-`str` is a **value type** with immutable contents.
-Copying a `str` never changes the visible semantics of the value.
+| Type | What it is | Who frees the text |
+| ---- | ---------- | ------------------ |
+| `str` | A **view** of text that is stored somewhere else | Nobody, through this name |
+| `own str` | The **owner** of the text | Whoever holds it (`memory.md` §5.1) |
+
+Both are two words, a base and a length. `str` follows the view rules of `slice<T>` (§6), so the compiler checks that a view does not outlive its text.
+
+```bestie
+fun greet(name: str): own str = "Hello ${name}"    // a view in, new text out
+
+val own msg = greet("Ada")       // we own the new text
+defer msg.free()
+
+val word = msg.take(5)           // str — a view of msg, nothing is copied
+```
+
+### Viewing and Owning
+
+* **An `own str` is accepted wherever a `str` is expected.** The callee gets a view of it, and the owner keeps it.
+* **The other direction is written out.** `s.toStr()` copies the text and returns an `own str`. It always allocates, and it is the only spelling for "a copy that I keep".
+* **An `own str` is discharged like any owned value**: `free()`, `move`, or returning it. It has no parts, so `free()` and `freeDeep()` do the same.
+* **New text needs an owner.** Binding it without `own` is a compile-time error:
+
+```
+error: 'name.toUpper()' returns new text that nobody owns — write 'val own upper = …'
+```
+
+| Place | Write |
+| ----- | ----- |
+| A parameter that is only read | `name: str` |
+| A parameter that the callee keeps | `own name: str` |
+| A field of a `class` or a `data class` | `own name: str` — a plain `str` there is a compile-time error (§6) |
+| A field of a `value class` | `name: str` — the type is then a view |
+| A payload of an `enum` | `Text(str)` makes the type a view; `Text(own str)` makes it move-only (`memory.md` §4.3) |
+| An element of a collection | `List<own str>`, `Map<own str, int>`. Lookups take a `str`: `ages.get("ann")` |
+| A return type | `str` for a view of a parameter or for constant text; `own str` for new text |
+
+### Constant Text
+
+A literal, and any other compile-time constant, is stored in the program itself and is never freed. That gives it two freedoms:
+
+* **A `str` over it is valid everywhere**, so it can be returned, or bound at module level.
+* **It can be used as an `own str`, with no copy and no allocation.** Its owner may call `free()` as usual, which does nothing. An `own str` marks constant text with one spare bit of its length, and `free()` tests that bit. Viewing it as a `str` clears the bit, so reading text costs nothing extra.
+
+```bestie
+class Server { own host: str; port: int }
+
+val own a = Server.new(host: "localhost", port: 80)         // no allocation for the text
+val own b = Server.new(host: input.toStr(), port: 80)       // a copy, because input is only a view
+
+fun sizeName(n: int): own str = if (n == 0) "empty" else "${n} items"
+```
+
+### Building Text
+
+* `+` and `"…${x}…"` give an `own str`. When every part is constant, the result is a constant too.
+* **One expression allocates once.** `a + ": " + b` and `"${a}: ${b}"` add up the lengths, allocate, and copy each part. A number inside `${…}` is written straight into the result.
+* `s += x` on an `own str` would lose the old text, so it is a leak error like any assignment over an owned value (`memory.md` §5.2.1). To build text in a loop, use `StringBuilder` (`lib/utils.md` §1).
+
+### Text Built Inside a Call
+
+New text is often needed only while one call runs. No name holds it, so nobody could free it:
+
+```bestie
+println("Hello ${name}")
+log(user.id.toStr())
+if (ext.toLower() == "png") { … }
+```
+
+**The compiler frees it.** When an `own str` is produced as an argument, a receiver, or an operand, and is only viewed there, it is freed as soon as the statement ends, on every path, including an early return through `try`. In the condition of an `if` or a `while`, and in the subject of a `switch`, that is when the condition has been decided.
+
+* The allocation is still visible: `${…}`, `+`, and a call that returns `own str` are written at the place where they happen.
+* If the text is passed to an `own` parameter, it is moved, and nothing is freed here. If a `try` further along in the same call returns before the move happens, the text is freed.
+* **A view of it cannot be kept.** `val t = s.toUpper().trim()` is a compile-time error, because `t` would view text that is freed at the end of the line. Name the owner first: `val own upper = s.toUpper()`.
+* This rule is for `str` only. Every other owned value still needs a name and a `free` (`memory.md` §7.4).
 
 ### Operators
 
 `str` supports:
 
-* Concatenation: `+`
+* Concatenation: `+` — an `own str`
 * Equality and inequality: `==`, `!=`
 * Lexicographic comparison: `<`, `<=`, `>`, `>=`
 * Byte indexing: `s[i] -> byte`
@@ -326,7 +399,7 @@ Copying a `str` never changes the visible semantics of the value.
 
 | Method | Returns | Notes |
 | ------ | ------- | ----- |
-| `toStr()` | `str` | Identity conversion |
+| `toStr()` | `own str` | A copy of the text that the caller owns |
 | `isEmpty()` | `bool` | Zero bytes |
 | `byteSize()` | `int` | UTF-8 byte length |
 | `char(index: int)` | `char` | Unicode scalar at codepoint index |
@@ -366,7 +439,7 @@ val tail = s[-2..]    // slice<byte> over the last two bytes
 
 `str` is immutable, so a `slice<byte>` over a `str` is always a **read-only** view and never risks the source mutating underneath it (see §6).
 
-> A slice taken at an arbitrary byte boundary may split a multi-byte UTF-8 scalar. Core slicing does not validate this — it is raw byte access by definition. A codepoint-aware, validity-checked substring that returns a `str` is a **lib** concern, alongside searching, splitting, normalization, and case conversion.
+> A slice taken at an arbitrary byte boundary may split a multi-byte UTF-8 scalar. Core slicing does not validate this — it is raw byte access by definition. A codepoint-aware substring, which returns a `str` and is a view as well, is a **lib** concern, alongside searching, splitting, normalization, and case conversion.
 
 #### String parsing and text operations (lib)
 
@@ -376,7 +449,7 @@ Core `str` deliberately omits **parsing** (`str → int`, etc.) and **higher-lev
 import bestie.lib.strings
 
 val n   = s.toInt() catch |e| { 0 }   // fallible parse — returns int ! ParseError
-val sub = s.substring(0, 3)           // codepoint-aware, returns an owned str
+val sub = s.substring(0, 3)           // codepoint-aware, a view of s
 ```
 
 Parsing is fallible (it returns `T ! ParseError`), which is exactly why it lives outside core alongside the other text utilities, rather than next to the total, infallible numeric `toStr()`.
@@ -695,7 +768,7 @@ This is C's `const int a[3]` for a `val`, and a true compile-time table for a `c
 
 `slice<T>` is a built-in **borrowed view** over a contiguous run of elements. It is the result of slicing an `array<T>` (or, in `lib`, an array-backed `List<T>`), and a `slice<byte>` is the result of slicing a `str`.
 
-A `slice<T>` is exactly two words — a base and a length — with **no heap allocation, no copy, and no ownership of the underlying storage**. Creating one is O(1). It is one of core's two fat views, with the callable view `fn[]` (`fp.md` §6.4): it cannot be stored, and it cannot outlive its source (`memory.md` §13).
+A `slice<T>` is exactly two words — a base and a length — with **no heap allocation, no copy, and no ownership of the underlying storage**. Creating one is O(1). It is one of core's three fat views, with `str` (§3) and the callable view `fn[]` (`fp.md` §6.4): it cannot be stored in an object on the heap, and it cannot outlive its source (`memory.md` §13).
 
 ```bestie
 val xs : array<int>[] = {10, 20, 30, 40, 50}
@@ -744,10 +817,10 @@ A `slice<T>` implements `Iterable<T>`, so `for/in`, indexing, negative indexing,
 
 ### View Rules
 
-`slice<T>` is a fat view with a compiler-checked lifetime (`memory.md` §13). It is not `ref` and not `ptr<T>`. The callable view `fn[](P) -> R` follows the same rules (`fp.md` §6.4).
+`slice<T>` is a fat view with a compiler-checked lifetime (`memory.md` §13). It is not `ref` and not `ptr<T>`. `str` (§3) and the callable view `fn[](P) -> R` (`fp.md` §6.4) follow the same rules.
 
-* It **cannot outlive its source** and **cannot be stored in a field**.
-* It may be passed into calls. Returning a slice is valid only when it is a subview of a slice parameter (the result cannot outlive that parameter's source).
+* It **cannot outlive its source** and **cannot be stored in a field of a `class` or a `data class`**.
+* It may be passed into calls. Returning a view is valid only when it comes from a parameter, the receiver `this` included, or from constant data (the result cannot outlive that source).
 * While a `slice<T>` is alive, the source **cannot be mutated in a way that would move or free its storage** — for example, a `List<T>` cannot grow/reallocate while a slice views it. The compiler rejects such use.
 
 ### Values That Hold a View
@@ -757,14 +830,18 @@ A view may be part of a larger value. That value is then **itself a view**, and 
 | Holder | Example |
 | ------ | ------- |
 | A tuple or an optional | `xs.splitAt(n)` returns `(slice<T>, slice<T>)` |
+| An `enum` with a view as a payload | `Text(str)` and `Blob(slice<byte>)` in `DbValue` (`api/db.md` §5.1) |
+| A local array whose elements are views | `array<DbValue>[2]`, the parameters of a query |
 | A lambda that captures a view | `[xs](i: int) => xs[i]` |
-| A generic `value class` whose type argument is a view | `Composed<…>` over such a lambda; the adapters of `Sequence<T>` (`lib/functional.md`) |
+| A `value class` with a view in a field, or as a type argument | `Match` with its `text: str` (`lib/regex.md` §4.2); the adapters of `Sequence<T>` (`lib/functional.md`) |
 
-So a lambda that captures a slice can be called, bound to a local, and passed to a function, but it cannot outlive the slice's source. Like a slice, such a value may be returned only when the views in it come from the function's own parameters.
+So a lambda that captures a slice can be called, bound to a local, and passed to a function, but it cannot outlive the slice's source. Like a slice, such a value may be returned only when the views in it come from the function's own parameters or from constant data.
 
 * **A `class` never holds a view**, because an object on the heap can outlive anything. `List<slice<int>>` is a compile-time error, and so is `Closure<…>.new([xs]() => …)`.
 * **A view cannot be passed to an `own` parameter.** `own` means that the callee keeps the value.
-* **A field declared as `slice<T>` or `fn[]` stays illegal**, in a `value class` too. In the generic form the view appears in the type argument, so a reader can see it.
+* **An `enum` may declare a view as a payload, and a `value class` as a field.** The **type** is then a view, whichever value it holds, just as an `own` payload makes a whole enum move-only (`memory.md` §4.3). Both are held in place and never on the heap by themselves, so the rules above are enough. A lexer's token can hold its text this way without a copy. Such a value is still copyable: a view is copied by copying its two words.
+* **What is put into an array of views must outlive the array**, as with assigning to a `var` that holds a slice.
+* **A `data class` never holds a view either.** It is data that a program keeps and passes on. It owns its text instead: `own name: str` (`memory.md` §4.4).
 * If a generic function puts its argument in a `class` inside its body, passing it a view is an error at the **call**. The compiler records this when it compiles the function, as it does an inferred error set (`exceptions.md` §3.5).
 
 ### Read vs Mutable Slices
@@ -880,7 +957,7 @@ Example:
 type Meters as float64
 
 val d: Meters = 12.5 as Meters
-val s: str = d.toStr()
+val own s = d.toStr()
 ```
 
 ### 8.2 Range-Constrained Types
@@ -903,7 +980,7 @@ Example:
 type Score as int32 in 0..=100
 
 val s = try (userInput.toInt32() as Score)
-val text = s.toStr()
+val own text = s.toStr()
 ```
 
 ---
@@ -915,7 +992,7 @@ val text = s.toStr()
 ```bestie
 fun find(id: int): User ?
 fun connect(host: str, port: int ?)
-val token: str ?
+val token: int ?
 ```
 
 It is the only spelling: there is no `option<T>`. **`absence.md` is the full definition** — the `absent` value, the `?` family of operators (`?:`, `?.`, `if`-let, `while`-let), optional places, boundaries, and cost. In brief:
@@ -928,20 +1005,21 @@ It is the only spelling: there is no `option<T>`. **`absence.md` is the full def
 ```bestie
 class Session {
     userId: int
-    token: str ?
+    own token: str ?
 
     init(userId: int) {
         this.userId = userId
         this.token = absent
     }
 
-    fun authenticate(tok: str) {
-        this.token = tok        // a T value is accepted where T ? is expected
+    fun authenticate(own tok: str) {
+        if (val own old = move this.token) { old.free() }
+        this.token = move tok   // a T value is accepted where T ? is expected
     }
 }
 ```
 
-`?` binds to the immediately preceding type: `List<str ?>` is a list of optional strings; `List<str> ?` is an optional list.
+`?` binds to the immediately preceding type: `List<int ?>` is a list of optional integers; `List<int> ?` is an optional list.
 
 ---
 

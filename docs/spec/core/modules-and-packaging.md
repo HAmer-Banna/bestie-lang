@@ -283,8 +283,8 @@ Example:
 public fun parseUrl(input: str): Url { ... }
 
 public data class Url {
-    scheme: str
-    host: str
+    own scheme: str
+    own host: str
 }
 ```
 

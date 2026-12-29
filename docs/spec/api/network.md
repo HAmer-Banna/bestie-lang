@@ -101,6 +101,9 @@ type Port as uint16 in 1..=65535
 value class SocketAddress {
     addr: IpAddress
     port: Port
+
+    public init(addr: IpAddress, port: Port)
+    @pure public init parse(text: str): ! ParseError      // "127.0.0.1:8080", "[::1]:8080"
 }
 ```
 
@@ -111,12 +114,15 @@ val local = SocketAddress.new(
     addr: IpAddress.V4(0x7F000001),      // 127.0.0.1
     port: try (8080 as Port)
 )
+
+const LOCAL = SocketAddress.parse("127.0.0.1:8080")       // checked at compile time
+val addr = try SocketAddress.parse(config.listen)         // known only at run time
 ```
 
 Rules:
 
 * `SocketAddress` is a `value class` — copied inline, structurally compared, no allocation
-* It is always a resolved endpoint, never a name awaiting lookup
+* It is always a resolved endpoint, never a name awaiting lookup. `parse` (`core/oop.md` §11.12) accepts a numeric address only: `"localhost:8080"` is a `ParseError` (`lib/strings.md` §10), and resolving it is a separate, visible step (§5.3)
 
 ### 5.3 Name Resolution
 

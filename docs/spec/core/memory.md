@@ -171,9 +171,10 @@ Value types are **copied on assignment**. Every binding holds its own independen
 | Kind | Value type? | Notes |
 | ---- | ----------- | ----- |
 | Primitives (`int`, `float64`, `bool`, `byte`, …) | ✅ | Stack-allocated, zero overhead |
+| `str` | ✅ | A view: copying it copies two words, never the text. `own str` is the owner of text, and is moved (`types.md` §3) |
 | `tuple` | ✅ | Laid out inline, copied structurally |
 | `value class` | ✅ | Copy-by-value, inlined at point of use |
-| `data class` | ✅ | Copy-by-value, deeply immutable |
+| `data class` | ✅ unless it has `own` fields — see §4.4 | Copy-by-value, deeply immutable |
 | `enum` (tag-only) | ✅ | Integer tag, no heap |
 | `enum` (with payload) | ✅ unless contains `own` fields — see §4.3 | Discriminated union, stack-allocated |
 
@@ -195,7 +196,7 @@ The following class kinds are **heap-allocated reference types**. A value of the
 | `open class` | ✅ | Same, plus a 32-bit type word when the hierarchy has `virtual` methods (`memory-layout.md` §7) |
 | `abstract class` | ✅ | Cannot be instantiated directly |
 
-A `class` is an identity on the heap. It is **not copyable**. To hold one you either **own** it or **point** at it. To store one on another object without owning it, the field is `ref` (see §5).
+A `class` is an identity on the heap. It is **not copyable**. To hold one you either **own** it or **point** at it. §6 gives the rules for passing one to a function. To store one on another object without owning it, the field is `ref` (see §5).
 
 Indirection and ownership exist **only** via explicit constructs:
 
@@ -227,6 +228,7 @@ Rules:
 * An `enum` where no variant carries an `own` field retains normal value (copy) semantics
 * The compiler infers move-only status from the presence of `own` in any variant's payload
 * The status belongs to the **type**, not to the variant a value holds at the moment: a `Result.Err(5)` is moved too
+* A local or a field of such a type needs no `own`, because the type already says it: `freeDeep()` on the object frees what the field holds, and `free()` is an error while it holds something (§7). A parameter that takes the value and a collection element do say it, `own r: Result` and `List<own Result>`, as for any owned value
 
 **Discharging one.** The obligation ends in one of the usual ways (§5.1):
 
@@ -236,6 +238,36 @@ Rules:
 | Take the payload out | `switch (move r) { case Result.Ok(val own resp) => … }` — `resp` is now the owner (`lang.md` §24.7) |
 | Free whatever it holds | `r.freeDeep()` — frees the payload of the current variant, and does nothing if that variant owns nothing |
 | Hand the whole value on | `move r` |
+
+---
+
+### 4.4 `data class` with `own` Fields — Move-Only Semantics
+
+A `data class` may own data, and most real ones do, because they hold text:
+
+```bestie
+data class User {
+    id: int64
+    own email: str
+}
+
+val ann = User.new(id: 1, email: "ann@example.com")
+defer ann.freeDeep()
+
+fun show(u: ptr<const User>) { println(u.val.email) }      // look at it
+fun store(own u: User) { … }                               // keep it
+```
+
+Rules:
+
+* The type is then **move-only**, by the rules of §4.3: copying it would give one text two owners. `val b = ann` is a compile-time error. Write `move ann`, or `ann.deepCopy()` for a second, independent value (`lib/utils.md` §7).
+* **A generic function that returns a `T` hands the value over.** When `T` is move-only, the caller owns the result and must discharge it, as with `json.parse<User>(input)`. A generic function that only reads takes a `ptr<const T>`.
+* A `data class` whose fields are all copyable is copied as before. A field of a move-only type makes the outer type move-only too.
+* An `own` field must be deeply immutable, like everything in a `data class`: an `own str`, an `immutable class`, or a collection with the `immutable` variation. An `own List<int>` is a compile-time error.
+* Everything else about a `data class` stays: structural equality compares the text and not its address, no field can be written, and it has no identity.
+* `freeDeep()` frees the owned fields. A value whose text is all constant has nothing to free, and `freeDeep()` costs one check for each text (`types.md` §3).
+
+A `value class` cannot own anything. It is for small values that are copied freely, and it may hold a view instead (`types.md` §6).
 
 ---
 
@@ -381,13 +413,23 @@ Rules:
 * `ref` never implies ownership
 * `ref` is a qualifier, not a type constructor — the field's type is still `Course`, not `ref Course`
 * A `ref` field does not create a compile-time-tracked borrow
+* **A `ref` slot is filled from a pointer.** `this.course = c`, where `c` is a `ptr<Course>`, stores the address; reading `this.course` gives the object. The generated `init` therefore takes a `ptr<Course>` for a `ref` field, and the caller writes `Student.new(address: move home, course: math.address())`. A `ptr<const Course>` is refused, because the object can be changed through the field
 * You cannot stack qualifiers (`ref own`, `own ref` are meaningless and rejected)
 
 ---
 
 ## 6. Function Calls — Copy, Move, or Point
 
-Call boundaries use **three** modes. There is no function-level `ref`.
+A value is copied, moved, or pointed at when it is passed, and the signature says which. There is no fourth way, and there is no function-level `ref`.
+
+| The function wants to | Parameter | Call | Afterwards, the caller |
+| --------------------- | --------- | ---- | ---------------------- |
+| Use a small value | `p: Point` | `f(p)` | still has its own |
+| Read an object | `s: ptr<const Shape>` | `f(s.address())` | still owns it, unchanged |
+| Change an object | `s: ptr<Shape>` | `f(s.address())` | still owns it, perhaps changed |
+| Keep or free an object | `own s: Shape` | `f(move s)` | no longer has it |
+
+The last three rows are for a `class`, and for any other type that owns something. The same three forms serve a device driver and a web handler. A system programmer reads them as `const T*`, `T*`, and a documented transfer of ownership. A backend programmer reads them as "look", "change", and "take".
 
 ### 6.1 Copy — `fun f(u: T)`
 
@@ -402,7 +444,7 @@ fun normalized(var v: Vec3): Vec3 { ... }      // var: a private, modifiable cop
 
 **A `val` parameter is a copy in meaning, not necessarily in machine code.** For a value type larger than two machine words — a big `value class`, an `array<T>[N]` — the compiler passes a pointer to the caller's storage instead of copying it. Nothing can observe the difference: the callee cannot write a `val` parameter, and the caller is suspended for the duration of the call. The one exception is raw-pointer aliasing — writing, through a `ptr<T>`, to storage that was passed as a `val` parameter of the same call is the programmer's responsibility, like every other `ptr<T>` write. A `var` parameter is always a real copy, because the callee may modify it.
 
-Copy is allowed only when `T` is copyable: primitives, `value class`, `data class`, `enum` without `own` payloads, `array` of copyable elements, `ptr<T>` (copies the address), `slice<T>` (copies the view words — the source must still outlive the slice).
+Copy is allowed only when `T` is copyable: primitives, `value class`, `data class` without `own` fields, `enum` without `own` payloads, `array` of copyable elements, `ptr<T>` (copies the address), `slice<T>` and `str` (copy the view words — the source must still outlive the view). An `own str` that is passed to a `str` parameter is viewed, not copied or moved.
 
 ```bestie
 fun translate(p: Point): Point {          // Point is a value class — copied
@@ -410,7 +452,18 @@ fun translate(p: Point): Point {          // Point is a value class — copied
 }
 ```
 
-**`class` (identity / heap) is not copyable.** Writing `fun f(u: User)` when `User` is a `class` is a **compile-time error**. The compiler requires `own User` (move) or `ptr<User>` / `ptr<const User>` (same object). No silent handle-copy (that would be Java aliasing pretending to be a copy) and no silent deep copy.
+**A `class` has no copy, so it has no plain parameter.** `fun f(u: User)` is a compile-time error when `User` is a `class`, an `open class`, or an `abstract class`:
+
+```
+error: 'User' is a class and cannot be passed by copy
+  write 'u: ptr<const User>' to read it
+        'u: ptr<User>'       to change it
+        'own u: User'        to take it over
+```
+
+Passing the reference silently would be Java's aliasing, where nobody can tell from the call whether the object is changed or kept. Copying it silently would allocate.
+
+**Generic parameters follow the same rule.** A plain `x: T` needs a copyable `T`, so calling the function with a `class` is a compile-time error at the call, which names the parameter. Generic code that only reads takes `x: ptr<const T>`, which works for every type. A parameter whose type is a protocol is generic in the same sense (§10.1.4): `out: ptr<Writer>`, not `out: Writer`.
 
 ### 6.2 Move — `fun f(own u: T)`
 
@@ -421,9 +474,10 @@ fun process(own data: Data) { ... }
 
 val own d = Data.new()
 process(move d)
+process(Data.new())          // a new object has no other owner, so there is nothing to move
 ```
 
-Use this when the callee must free the object or store it in an `own` field.
+Use this when the callee must free the object or store it in an `own` field. The callee then owes the discharge: a path that neither frees, stores, returns, nor passes on `data` is a leak error in the callee (§5.1).
 
 ### 6.3 Point — `fun f(u: ptr<T>)` / `ptr<const T>`
 
@@ -442,7 +496,12 @@ val own c = Counter.new(n: 0)
 bump(c.address())
 ```
 
-`.address()` is explicit. The compiler does not track whether the pointer outlives the object — that is the programmer's responsibility, as with all `ptr<T>`.
+* **`.address()` is explicit**, so a call that may change an object looks different from one that copies a value. `ptr<T>` converts to `ptr<const T>` by itself.
+* **A pointer parameter never owns.** The callee cannot give away or free what it only points at. `move u.val`, `u.val.free()`, `u.val.freeDeep()`, and a call to a consuming method (`oop.md` §9.1.1) through a pointer are compile-time errors. An `own T ?` **field** of the object may still be moved out through a `ptr<T>`, because the object stays whole (§5.2.1).
+* **The object is alive for the whole call.** The caller waits, and still owns it. A callee that uses the pointer only until it returns is therefore correct without any further check, and this is what almost every function does.
+* **A callee that keeps the pointer** — in a field, a collection, or another thread — takes on the C rule: the object must live longer than the place that keeps it, and the compiler does not check that. If the callee should be responsible for the object, take `own` instead.
+* **An object that may be missing** is `ptr<const User> ?`. Taking the address of a `User ?` place gives exactly that type (§8.3).
+* A new object cannot be pointed at before it has an owner: `f(User.new().address())` is a compile-time error, because nobody could free it. Give it a name first.
 
 ### 6.4 Return Values
 
@@ -470,6 +529,83 @@ Rules:
 * Returned `class` / `own` values transfer the ownership obligation to the caller
 * There is no `ref` return type — return a copy, return `own`, or return `ptr<T>` (programmer-upheld lifetime)
 * Returned `own` values cannot be duplicated by assignment
+* An object that is only pointed at cannot be returned as an object: `return u.val` is a compile-time error for a `class`. Return the pointer, or `u.val.deepCopy()`
+
+### 6.5 The Receiver — `x.f()`
+
+A method works on the object itself. `x.f()` passes the address of `x`, for a `class` and for a value type alike. Nothing is copied or moved, and no `.address()` is written, because the object is already named in front of the dot.
+
+* Whether a method may change `x` depends on what `x` allows, and the compiler checks it from the method's body (§10.1.3).
+* Inside the method, `this` is the object. To hand it to a function, write `this.address()`.
+* A method declared with `own this` takes the object over, as an `own` parameter does (`oop.md` §9.1.1).
+
+### 6.6 A Second Name for the Same Object
+
+Some constructs give an object that already has an owner a second name for a short time:
+
+| Construct | Example |
+| --------- | ------- |
+| `if`-let, `while`-let (`absence.md` §5) | `if (val n = this.top) { … }` |
+| A type test (`oop.md` §5.5) | `if (s is Circle as c) { … }` |
+| A `case` that names a type or an owned payload (`lang.md` §24) | `case Circle as c => …` |
+| A loop over elements that are objects | `for (u in users) { … }` |
+
+They all follow one set of rules:
+
+* The name is **the same object**. Nothing is copied.
+* It allows what the original allows. When the original is reached through a `ptr<const T>`, the name is read-only too.
+* It cannot be moved, freed, stored, or returned. While it exists, the original cannot be moved, freed, or assigned. The compiler checks this inside the block, which needs no lifetime analysis.
+* To pass the object on, point at it: `highlight(c.address())`.
+
+Outside these constructs there is no second name. For a `class`, `val b = a` is a compile-time error, and so is `val b = p.val`. Write `move a` to take the object, `a.address()` to point at it, or `a.deepCopy()` for another one.
+
+### 6.7 Base Classes — the Object Keeps Its Own Type
+
+A function that takes a base class works for every subclass:
+
+```bestie
+fun describe(s: ptr<const Shape>): own str = switch (s.val) {
+    case Circle as c    => "circle r=${c.radius}"
+    case Rectangle as r => "rect ${r.width}x${r.height}"
+}
+
+val own c = Circle.new(radius: 2.0)
+println(describe(c.address()))            // ptr<Circle> becomes ptr<const Shape>
+```
+
+**Pointing.** `ptr<Circle>` converts to `ptr<Shape>` by itself, and `ptr<const Circle>` to `ptr<const Shape>`. It is the same address, because a base's fields have the same offsets in every subclass (`memory-layout.md` §6). The object is not copied, so no part of it is cut off, as C++ cuts a `Circle` that is passed as a plain `Shape`.
+
+* The conversion applies to one level only. A `ptr<ptr<Circle>>` is not a `ptr<ptr<Shape>>`, and a `List<own Circle>` is not a `List<own Shape>`: through the second type, a `Rectangle` could be stored where a `Circle` is expected.
+* A whole object is never written through a pointer. `s.val = other` and `swap(a.val, b.val)` are compile-time errors for a `class`, because the two objects may have different types and sizes.
+
+**Testing and casting** look at the object, so they are written on `s.val`: `s.val is Circle as c`, `switch (s.val)`, `(s.val as Circle).address()`. On the pointer itself, `s is Circle` is a compile-time error.
+
+**Owning.** `own Circle` converts to `own Shape` only when `Shape` has a **run-time type**: it or a base of it has a `virtual` or `abstract` method, or its hierarchy is `sealed`. The object then carries its type (`memory-layout.md` §7, §8), so freeing it as a `Shape` runs the `deinit` of `Circle` and releases the size of a `Circle`. Without a run-time type, nothing at run time could tell what to free:
+
+```
+error: 'Circle' cannot be owned as 'Shape': Shape has no run-time type, so freeing it could not find Circle's deinit and size
+  give Shape a 'virtual' method, or declare it 'sealed'
+```
+
+C++ compiles the same code, and the result is undefined behavior unless someone remembered a virtual destructor. Pointing at such an object as a `Shape` stays allowed, since a pointer never frees. A test or a downcast on it is a compile-time error, because there is nothing to read the answer from.
+
+### 6.8 What the Compiler Guarantees at a Call
+
+| Mistake | Result |
+| ------- | ------ |
+| Passing a `class` by copy | Compile-time error (§6.1) |
+| Using an object after `move` | Compile-time error (§5.2) |
+| Pointing at and moving one object in the same call: `f(a.address(), move a)` | Compile-time error |
+| Freeing or moving an object through a pointer to it | Compile-time error (§6.3) |
+| Writing through a `ptr<const T>`, directly or in a method | Compile-time error (§10.1.3) |
+| Losing `const` on the way, without `@trusted` | Compile-time error (§8.8) |
+| `val p = x.address()`, then using `p` after `x.free()` or `x.freeDeep()` in the same function | Compile-time error |
+| Freeing an object as a base without a run-time type | Compile-time error (§6.7) |
+| Forgetting to free an `own` parameter | Leak error in the callee (§6.2) |
+| Keeping a pointer longer than the object lives | **Not checked.** The programmer's responsibility |
+| Writing one object through two pointers, or from two threads | **Not checked.** The programmer's responsibility (`concurrency.md`) |
+
+The last two rows are the whole price of having no lifetime solver. Both need a pointer that is stored or shared, so code that only passes pointers down through calls never meets them.
 
 ---
 
@@ -503,6 +639,7 @@ student.freeDeep()
 * Recursively frees all `own` fields, in **reverse** declaration order
 * Skips all `ref` fields
 * Releases the object's own storage last
+* On a value whose type is a base class, does all of this for the object's real type (§6.7)
 
 The behavior of `freeDeep()` is **entirely determined at compile time**.
 
@@ -550,7 +687,11 @@ fun good() {
 
 **Exception — construction failure cleanup:**
 
-The one case where the compiler inserts cleanup automatically is fallible `init()` failure (see oop.md section 11.6). When a fallible `init()` returns an error, the compiler emits field-drop logic in reverse initialization order before returning the error to the caller. This is not silent: it is a specified protocol that is deterministic and part of the construction contract. The programmer declares the failure path with `! ErrorSet`; the compiler handles the cleanup mechanics for the already-initialized fields. This is not RAII — it is a well-defined, bounded exception to the no-implicit-cleanup rule, scoped entirely to the construction failure path.
+The compiler inserts cleanup in two cases only. The first is fallible `init()` failure (see oop.md section 11.6). When a fallible `init()` returns an error, the compiler emits field-drop logic in reverse initialization order before returning the error to the caller. This is not silent: it is a specified protocol that is deterministic and part of the construction contract. The programmer declares the failure path with `! ErrorSet`; the compiler handles the cleanup mechanics for the already-initialized fields. This is not RAII — it is a well-defined, bounded exception to the no-implicit-cleanup rule, scoped entirely to the construction failure path.
+
+**Exception — text built inside a call:**
+
+An `own str` that is produced in the middle of an expression and only viewed there, as in `println("Hello ${name}")`, has no name that could be used to free it. The compiler frees it when the statement ends (`types.md` §3). This covers text only. The value is never bound, so no obligation that the programmer can see is discharged in secret, and the allocation is written at the place where it happens. Any other owned value that is produced and not bound is a leak error.
 
 ---
 
@@ -616,11 +757,12 @@ value.address()
 | `var` holding a value type — a primitive, `tuple`, `array`, `enum`, `value class`, `data class`, or another pointer | `ptr<T>` |
 | `val` holding a value type, including a parameter not declared `var` | `ptr<const T>` — the binding freezes the value (`immutability.md` §4) |
 | `const` | `ptr<const T>`, pointing into `.rodata` |
-| An object of a `class`, `open class`, or `abstract class`, whatever names it | `ptr<T>` — a `val` freezes the name, not the object |
+| An object of a `class`, `open class`, or `abstract class`, whether its name is `val` or `var` | `ptr<T>` — a `val` freezes the name, not the object |
+| The same object reached as `p.val` through a `ptr<const T>`, or by a second name for it (§6.6) | `ptr<const T>` |
 | An object of an `immutable class`, or an `.immutable` collection | `ptr<const T>` |
 | A field `x.f` of a value type | `ptr<F>` if `f` is `var` and `x` may be written; otherwise `ptr<const F>` |
 | An element `a[i]` of a value type | `ptr<T>` if `a[i] = v` is allowed; otherwise `ptr<const T>` |
-| `this` | `ptr<T>` in a class; `ptr<const T>` in a value kind or an `immutable class` |
+| `this` | `ptr<T>` in a class; `ptr<const T>` in a value kind or an `immutable class`. Using it as a `ptr<T>` makes the method one that writes (§10.1.3) |
 | `Atomic<T>`, alone or inside `Isolated<…>` | `ptr<Atomic<T>>`, even for a `val` — being changed is its purpose, and its operations are its only writes |
 | `foreign var` / `foreign val` | `ptr<T>` / `ptr<const T>` |
 | Runtime resource | `ptr<const T>` |
@@ -664,9 +806,9 @@ val v = p.val      // pointee
 p.val = 42         // write through (requires a writable pointee)
 ```
 
-`p.val = x` replaces a whole value, so it needs a value type. A `class` object is never replaced as a whole; it is changed through its fields and methods.
+`p.val = x` replaces a whole value, so it needs a value type. A `class` object is never replaced as a whole; it is changed through its fields and methods, and `swap(p.val, q.val)` is refused for the same reason (§6.7).
 
-**`p.val` is a place, not a copy.** `p.val.port` reads one field through the pointer, and `p.val.port = 9090` writes one field. Neither copies the whole `T`. A copy of the pointee happens only where a whole `T` is bound or passed by value — `val u = p.val` — and then the copy is visible in the source, as any other `val` copy is (§6.1).
+**`p.val` is a place, not a copy.** `p.val.port` reads one field through the pointer, and `p.val.port = 9090` writes one field. Neither copies the whole `T`. A copy of the pointee happens only where a whole `T` is bound or passed by value — `val u = p.val` — and then the copy is visible in the source, as any other `val` copy is (§6.1). For a `class` there is no copy, so `val u = p.val` is a compile-time error; use `p` itself.
 
 #### 8.4.1 Two axes — the C pointer-const matrix, in Bestie
 
@@ -721,7 +863,7 @@ Adding pointee `const` is implicit. Dropping it requires `@trusted` (§8.8). Nes
 | ---------- | ------- | ---- |
 | `p.val` | pointee (C `*p`) | `T` |
 | `p.addr` | the address `p` holds (C's pointer value) | `uint` |
-| `p.toStr()` | that address as text | `str` |
+| `p.toStr()` | that address as text | `own str` |
 | `"${p}"` | interpolation uses `toStr()` — the address, not the pointee | `str` |
 | `p.address()` | pointer **to `p`'s own slot** (C `&p`) | `ptr<ptr<T>>` for a `var p`, `ptr<const ptr<T>>` for a `val p` |
 
@@ -868,6 +1010,8 @@ val cc = c.address()     // ptr<const ptr<int>>    (val → read-only slot, writ
 
 The last form is refused because it would let a program store the address of a `const` in the slot and then write through the original pointer. C and C++ programmers know the same rule for `const T**`.
 
+**A pointer to a subclass converts to a pointer to its base** in the same way, on the outermost level only (§6.7).
+
 **Pointer arithmetic** on a `ptr<ptr<T>>` strides by one machine word (`strideOf(ptr<T>)`), since the elements are pointers.
 
 **`T ?` and the niche (`memory-layout.md` §11):** a `ptr<…>` is never the zero address (§8.7), so `ptr<T> ?` and `ptr<ptr<T>> ?` are each one word, with absent stored as zero. Only the outermost level is used; the inner pointer is an ordinary non-zero pointer value. A pointer whose target may itself be missing is `ptr<ptr<T> ?>`, which is also one word at each level.
@@ -969,7 +1113,7 @@ Rules:
 `.address()` may be taken on a field to obtain a pointer **into** an object's storage:
 
 ```bestie
-class Server { var port: int; val name: str }
+class Server { var port: int; val own name: str }
 
 val own s = Server.new(port: 8080, name: "prod")
 val pp: ptr<int> = s.port.address()      // interior pointer at the port field's offset
@@ -1002,7 +1146,7 @@ Every operation available on a `ptr<T>` value, in one place. This is the authori
 | `p.readUnaligned()` | `T` | §8.4.3 | Read at any address. |
 | `p.writeUnaligned(x)` | — | §8.4.3 | Write at any address. Forbidden on `ptr<const T>`. |
 | `p.addr` | `uint` | §8.4.2 | The address word `p` holds. Not a dereference. Valid on `ptr<const T>`. Inverse of `fromAddr`. |
-| `p.toStr()` | `str` | §8.4.2 | Hex address (`0x…`), width = `target.bits`. Interpolation of `p` uses this. |
+| `p.toStr()` | `own str` | §8.4.2 | Hex address (`0x…`), width = `target.bits`. Interpolation of `p` uses this. |
 | `p.address()` | `ptr<ptr<T>>` / `ptr<const ptr<T>>` | §8.6 | Address of the pointer's own storage slot: writable for a `var p`, read-only for a `val p`. |
 | `p.offset(n)` | `ptr<T>` | §8.5 | Pointer arithmetic in elements; strides by `strideOf(T)` (`memory-layout.md` §3). Negative `n` moves back. Provable OOB is a compile error. |
 | `p.distanceFrom(base)` | `int` | §8.5 | Element count from `base` to `p` (C `p - base`). Meaningful only within one allocation. |
@@ -1019,7 +1163,7 @@ Const and provenance rules:
 
 * No operation in this table removes `const`: applied to a `ptr<const T>`, each one that yields a pointer or a slice yields the read-only form. Only `@trusted (p as ptr<T>)` removes it. Adding `const` is implicit (§8.6).
 * No operation in this table allocates, frees, or transfers ownership — `ptr<T>` is pure indirection (§4.2). Freeing is always an explicit, separate call by whatever owns the memory.
-* `copy(p)` / `deepCopy(p)` both duplicate the **address only** — raw pointers are not followed (see `lib/utils.md`).
+* `val q = p` duplicates the **address only**. To duplicate the object, write `p.val.deepCopy()` (`lib/utils.md` §7).
 
 ---
 
@@ -1108,7 +1252,7 @@ For value-type fields with no `own` or `ref` qualifier, the compiler always appl
 | Class kind | `own` fields | `ref` field qualifier | `ptr<T>` fields |
 | ---------- | ------------ | --------------------- | --------------- |
 | `value class` | ❌ Copy would duplicate ownership | ❌ Breaks copy-safety and lifetime independence | ✅ Allowed (raw `ptr`) |
-| `data class` | ❌ All fields are `val`; deep immutability | ❌ External ref breaks deep immutability | ✅ `ptr<const T>` only (raw `ptr`) |
+| `data class` | ✅ Deeply immutable types only; makes the class move-only (§4.4) | ❌ External ref breaks deep immutability | ✅ `ptr<const T>` only (raw `ptr`) |
 | `enum` (tag-only) | ❌ No payload | ❌ No payload | ❌ No payload |
 | `enum` (payload) | ✅ Makes enum move-only (§4.3) | ❌ Value-type semantics | ✅ Allowed (raw `ptr`) |
 | `class` | ✅ | ✅ Non-owning field; not freed | ✅ Allowed (raw `ptr`) |
@@ -1133,7 +1277,9 @@ class Team {
 }
 ```
 
-For fields whose type is a value type (`value class`, `data class`, `enum`, primitives), no qualifier is needed — the value is always embedded by copy.
+For fields whose type is a value type (`value class`, `data class`, `enum`, primitives), no qualifier is needed — the value is always embedded inline.
+
+**Text is the exception among value types.** `str` alone is a view, and a view cannot be stored in a `class` or a `data class`, so a text field there is always `own name: str` (`types.md` §3).
 
 ---
 
@@ -1193,7 +1339,7 @@ Mutation through a pointer follows the **field's own declared mutability**, not 
 ```bestie
 class Server {
     var port: int        // mutable field
-    val name: str        // immutable field
+    val own name: str    // immutable field
 }
 
 val own s = Server.new(port: 8080, name: "prod")
@@ -1221,12 +1367,12 @@ p.val.date = Date.new(...)      // ❌ compile-time error — date is val in a d
 p.val = DateTime.new(...)       // ✅ the same as dt = DateTime.new(...)
 ```
 
-**Methods follow the same rule.** A method that writes a field of `this`, directly or by calling another method that does, needs a receiver that may be written. Calling it through a `ptr<const T>`, or on a `val` of a `value class`, is a compile-time error that names the field it writes. Nothing is annotated: the compiler reads it from the method body, since dependencies are compiled from source (`modules-and-packaging.md` §13.2). For a `virtual` method, one overriding method that writes is enough.
+**Methods follow the same rule.** A method that writes a field of `this`, directly or by calling another method that does, needs a receiver that may be written. A method that uses `this.address()` as a `ptr<T>` counts as one that writes, so a `const` cannot be lost on the way. Calling such a method through a `ptr<const T>`, or on a `val` of a `value class`, is a compile-time error that names the field it writes, or the place where the address is taken. Nothing is annotated: the compiler reads it from the method body, since dependencies are compiled from source (`modules-and-packaging.md` §13.2). For a `virtual` method, one overriding method that writes is enough.
 
 ```bestie
 class Server {
     var port: int
-    fun label(): str = "server:${this.port}"
+    fun label(): own str = "server:${this.port}"
     fun moveTo(p: int) { this.port = p }
 }
 
@@ -1251,20 +1397,21 @@ Protocols are **zero-cost compile-time abstractions**. They have no memory footp
 A variable declared as a protocol type stores the concrete object directly, with the concrete object's layout. The protocol type is a compile-time view — not a separate allocation, not a fat pointer.
 
 ```bestie
-val p: Printable = Circle.new(radius: 5)
+val own p: Printable = Circle.new(radius: 5)
 // p stores a Circle — layout is Circle's layout
 // no boxing, no fat pointer, no vtable in p itself
 ```
 
 The concrete type must be statically known at the point of assignment. This means:
 
-* `val p: Printable = Circle.new()` — ✅ concrete type is known at compile time
-* `List<Printable>` containing mixed `Circle` and `Rectangle` — ❌ requires runtime polymorphism; use a sealed `open class` hierarchy with `virtual` instead
+* `val own p: Printable = Circle.new()` — ✅ concrete type is known at compile time
+* `fun show(p: ptr<const Printable>)` — ✅ compiled once for each concrete type it is called with, like a generic function. A plain `p: Printable` accepts only copyable types (§6.1)
+* `List<own Printable>` containing mixed `Circle` and `Rectangle` — ❌ requires runtime polymorphism; use a sealed `open class` hierarchy with `virtual` instead
 
 `.address()` on a protocol-typed variable resolves to the concrete type's pointer:
 
 ```bestie
-val p: Printable = circle
+val own p: Printable = Circle.new(radius: 5)
 val addr = p.address()   // ptr<Circle> — Circle is a class, and the concrete type is known at compile time
 ```
 
@@ -1312,6 +1459,8 @@ List<own User> users
 * `users.freeDeep()` frees all users
 * `users.free()` frees only the container
 
+Text follows the same rule. A collection is a `class`, so it cannot hold views: names are kept in a `List<own str>`, and `Map<own str, int>` owns its keys. Lookups take a plain `str`, so looking something up never allocates.
+
 ---
 
 ### 11.2 Copying Collections
@@ -1325,12 +1474,12 @@ A collection **always owns its backing buffer**, regardless of element type. Two
 | ----------------------------- | ------ |
 | `val b = a` | ❌ compile-time error — choose `move`, `copy`, or `deepCopy` |
 | `val b = move a` | ownership transferred; `a` becomes invalid; no allocation |
-| `copy(a)` | new container; behavior per element kind (below) |
-| `deepCopy(a)` | new container; owned elements recursively duplicated |
+| `a.copy()` | new container; behavior per element kind (below) |
+| `a.deepCopy()` | new container; owned elements recursively duplicated |
 
 What `copy()` / `deepCopy()` do, per element kind:
 
-| Element kind | `copy(a)` | `deepCopy(a)` |
+| Element kind | `a.copy()` | `a.deepCopy()` |
 | ------------ | --------- | ------------- |
 | value elements (`List<int>`) | new buffer, elements copied | identical to `copy` |
 | reference-type elements (`List<ref T>`) | new buffer, **same handles** (aliased; list does not own) | same |
@@ -1342,11 +1491,11 @@ val a: List<int> = {1, 2, 3}
 
 val b = a            // ❌ compile-time error — collection owns its buffer
 val b = move a       // ✅ transfer; a is now invalid
-val c = copy(a)      // ✅ explicit independent duplicate (allocation is visible)
+val c = a.copy()     // ✅ explicit independent duplicate (allocation is visible)
 
 val o: List<own User> = ...
-val q = deepCopy(o)  // ✅ new container; each User deep-copied
-val r = copy(o)      // ❌ forbidden — would duplicate ownership of elements
+val q = o.deepCopy() // ✅ new container; each User deep-copied
+val r = o.copy()     // ❌ forbidden — would duplicate ownership of elements
 ```
 
 Duplication semantics are defined in full in `lib/utils.md` §7. Note that for `List<ptr<T>>`, `copy()` produces a new buffer holding the **same addresses** — the container is duplicated, the pointees are aliased, because `ptr<T>` carries no ownership (§4.2).
@@ -1416,10 +1565,13 @@ The compiler **does** enforce:
 
 | Rule | How enforced |
 | ---- | ------------ |
-| `class` is not copyable | Type system — pass `own T` or `ptr<T>` |
+| `class` is not copyable | Type system — pass `own T` or `ptr<T>` (§6.1) |
+| An object is not freed, moved, or replaced through a pointer to it | Type system (§6.3, §6.7) |
+| An object is owned as a base only when it carries its type | Type system (§6.7) |
+| A pointer taken with `x.address()` is not used after `x` is freed, within one function | Same flow analysis as `move` (§6.8) |
 | `own` is discharged exactly once in safe ownership code | Ownership accounting |
 | `own` cannot be implicitly shared across threads | Type system — `move` or explicit `ptr` |
-| `slice<T>` cannot be stored in a field or outlive its source | Type system — see `types.md` |
+| `slice<T>` and `str` cannot be stored in an object on the heap or outlive their source | Type system — see `types.md` §3, §6 |
 | `fn[](P) -> R` cannot be stored in a field or outlive the callable it views | Type system — the same view rules (`fp.md` §6.4) |
 | `ptr<T>` arithmetic that is statically out of bounds | Compile-time reject when provable |
 
@@ -1429,7 +1581,7 @@ The compiler **does not** enforce:
 * That a `ptr<T>` is in-bounds or still valid — programmer responsibility (it is never the zero address, §8.7)
 * Aliasing of two `ptr<T>` to the same object — programmer responsibility, same as C
 
-`slice<T>` and `fn[](P) -> R` are the two fat views with a compiler-checked lifetime, and they follow one set of rules: neither can be stored, and neither can outlive what it views. A tuple, a lambda, or a generic `value class` that holds one is itself a view and follows the same rules (`types.md` §6). Everything else that needs "look at this object without owning it" at a call boundary is `ptr<T>` — raw, explicit, programmer-owned.
+`slice<T>`, `str`, and `fn[](P) -> R` are the three fat views with a compiler-checked lifetime, and they follow one set of rules: none can be stored in an object on the heap, and none can outlive what it views. A tuple, an optional, a local array, an `enum`, a lambda, or a `value class` that holds one is itself a view and follows the same rules (`types.md` §6). Everything else that needs "look at this object without owning it" at a call boundary is `ptr<T>` — raw, explicit, programmer-owned.
 
 This is not as strict as Rust’s exclusive `&mut` model. It is safer than C on the `own` axis (no use-after-move, no forgotten `free` in safe ownership code) and as explicit as C on the `ptr` axis.
 
@@ -1520,7 +1672,7 @@ Bestie’s memory and ownership model is:
 `own` answers **who frees** (stored slots, and move at the call boundary)
 `ref` answers **who does not free** (stored slots only — fields and collection elements)
 `ptr<T>` answers **where in memory** (the same object, at calls and across threads)
-`slice<T>` and `fn[]` are the two fat views — neither can be stored or outlive what it views
+`slice<T>`, `str`, and `fn[]` are the three fat views — none can be stored in an object on the heap or outlive what it views
 
 `ptr<T>` composes freely — it **nests** (`ptr<ptr<T>>`, with per-level const), lives **in containers** (`array<ptr<T>>`, which own nothing they point through), and **casts** (`cast<U>()`, `@trusted` to drop const) — always as raw, unowned, explicit indirection. Pointer-of-pointers, pointer elements, pointer casts, and interior pointers are all the same single primitive used compositionally, never new machinery. Function pointers are the one-word callables `fn` and `foreign fn` (§8.9).
 

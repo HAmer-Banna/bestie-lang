@@ -71,7 +71,7 @@ protocol Parser<T> {
 
 ```bestie
 protocol Serializer<T> {
-    fun serialize(value: T): str
+    fun serialize(value: ptr<const T>): own str
 }
 ```
 
@@ -80,11 +80,11 @@ All formats use `impl` with these protocols.
 The **unified part** of `bestie.lib.format` is the codec interface:
 
 * `parse<T>(input)`
-* `serialize(value)`
+* `serialize(value.address())` — it only reads the value
 * shared error handling
 * shared explicitness rules
 
-The unified part is **not** a mandatory in-memory tree such as "everything is `Map<str, X>`".
+The unified part is **not** a mandatory in-memory tree such as "everything is `Map<own str, X>`".
 Bestie avoids flattening structurally different formats into one lossy representation.
 
 Examples:
@@ -92,7 +92,7 @@ Examples:
 * JSON may map naturally to a user type or a `map`
 * CSV naturally maps to rows
 * XML naturally maps to an explicit document/tree model
-* `.properties` naturally maps to `Map<str, str>`
+* `.properties` naturally maps to `Map<own str, own str>`
 
 Formats share one codec model while preserving their own structure.
 
@@ -103,8 +103,11 @@ Formats share one codec model while preserving their own structure.
 ```bestie
 import bestie.lib.format.json
 
-val user = try json.parse<User>(input)
-val text = json.serialize(user)
+val user = try json.parse<User>(input)       // User holds text, so it owns something (core/memory.md §4.4)
+defer user.freeDeep()
+
+val own text = json.serialize(user.address())
+defer text.free()
 ```
 
 Rules:
@@ -112,7 +115,7 @@ Rules:
 * No dynamic typing
 * No implicit number coercion
 * No silent field dropping
-* Parsing into `Map<str, T>` is allowed when the target shape is explicitly requested
+* Parsing into `Map<own str, T>` is allowed when the target shape is explicitly requested
 
 ---
 
@@ -122,7 +125,7 @@ Rules:
 import bestie.lib.format.xml
 
 val doc = try xml.parse<Document>(input)
-val output = xml.serialize(doc)
+val own output = xml.serialize(doc.address())
 ```
 
 Rules:
@@ -140,7 +143,7 @@ Rules:
 import bestie.lib.format.csv
 
 val rows = try csv.parse<List<Row>>(input)
-val text = csv.serialize(rows)
+val own text = csv.serialize(rows.address())
 ```
 
 Rules:
@@ -159,16 +162,17 @@ User-defined types must be explicitly compatible.
 ```bestie
 data class User {
     id: int
-    name: str
+    own name: str
 }
 ```
 
 Rules:
 
 * Field names must match
+* Text fields are `own str`: the parsed value owns its text and does not depend on the input
 * Missing fields are errors — **unless** the field declares a default, which makes it optional on deserialize (see §11.9 for schema evolution)
 * Extra fields are errors unless explicitly allowed (opt-in per call, §11.9)
-* Generic container targets such as `Map<str, str>` or `List<Row>` are valid only when explicitly requested by the caller
+* Generic container targets such as `Map<own str, own str>` or `List<Row>` are valid only when explicitly requested by the caller
 * Construction always runs the target type's constructor, so type invariants are enforced (see §11.7)
 
 ---
@@ -200,8 +204,8 @@ Users may define custom serializers/parsers:
 
 ```bestie
 class UserJson impl Serializer<User>, Parser<User> {
-    fun serialize(u: User): str = ...
-    fun parse(s: str): User ! ParseError = ...
+    fun serialize(u: ptr<const User>): own str = ...
+    fun parse(s: str): own User ! ParseError = ...
 }
 ```
 
@@ -211,15 +215,15 @@ Custom codecs may target:
 
 * user-defined data classes
 * explicit document models
-* explicit container shapes such as `Map<str, str>` when the format naturally fits them
+* explicit container shapes such as `Map<own str, own str>` when the format naturally fits them
 
 Example:
 
 ```bestie
 import acme.format.properties
 
-own props = properties.parse<Map<str, str>>(input)
-own text = properties.serialize(props)
+val own props = try properties.parse<Map<own str, own str>>(input)
+val own text = properties.serialize(props.address())
 ```
 
 ---
@@ -264,7 +268,7 @@ Rationale:
 ### 11.2 Auto-Derivation and Custom Codecs
 
 * A type is **auto-serializable** when every serialized field is itself serializable — i.e. value fields and `own` fields of serializable types. `data class`es are the common case.
-* Derivation is **library code, not compiler magic**: the codecs are generic functions that walk `reflect<T>().fields` with a compile-time loop (`core/metaprogramming.md` §2). `json.serialize(user)` unrolls into direct field writes, and `json.parse<User>` into direct field reads, with no runtime metadata. Field names can be overridden with `@Name("email_address")`, and fields skipped with `@Skip`, both declared annotations of `bestie.lib.format` that the codecs read as constants (§2.3 there). A third-party codec (`acme.format.properties`, §9) derives the same way.
+* Derivation is **library code, not compiler magic**: the codecs are generic functions that walk `reflect<T>().fields` with a compile-time loop (`core/metaprogramming.md` §2). `json.serialize(user.address())` unrolls into direct field writes, and `json.parse<User>` into direct field reads, with no runtime metadata. Field names can be overridden with `@Name("email_address")`, and fields skipped with `@Skip`, both declared annotations of `bestie.lib.format` that the codecs read as constants (§2.3 there). A third-party codec (`acme.format.properties`, §9) derives the same way.
 * `ref` and `ptr<T>` fields are **skipped**. If a type cannot be validly reconstructed without them, the compiler cannot derive a `Parser` for it — the programmer must supply a **custom `Parser<T>`** (§9) that re-establishes those links after the owned fields are built.
 * There is **no `Serializable` marker protocol** — serialization capability is expressed by satisfying `Serializer<T>` / `Parser<T>` (method-bearing), exactly as duplication is expressed by `Copyable` / `DeepCopyable` (`utils.md` §7). Capability is always a real method, never an empty tag.
 
@@ -282,7 +286,7 @@ A deserialized collection always **owns** its elements and its buffer — there 
 
 ### 11.4 Immutability
 
-Immutable data (`data class`, `str`, `const` values) serializes and deserializes cleanly — it is pure value data. Deserialization produces fresh immutable values; no special handling is required, and the result is safe to share across threads under the usual rules.
+Immutable data (`data class`, `own str`, `const` values) serializes and deserializes cleanly — it is pure value data. Deserialization produces fresh immutable values; no special handling is required, and the result is safe to share across threads under the usual rules.
 
 ### 11.5 Relationship to `copy` / `deepCopy`
 
@@ -308,10 +312,10 @@ Deserialization in Bestie treats input as **untrusted data, never as instruction
 
 **Invariants are always enforced — construction goes through the constructor.**
 
-* A deserialized object is built by calling the type's **normal constructor / factory** with the parsed fields. Deserialization **cannot bypass construction** to populate fields directly.
+* A deserialized object is built by calling the type's **normal constructor**, `.new` or a named one (`core/oop.md` §11.12), with the parsed fields. Deserialization **cannot bypass construction** to populate fields directly.
 * Therefore every invariant the constructor enforces holds for deserialized objects exactly as for in-program ones. Untrusted input cannot forge an object that no constructor would produce (no negative balances, no broken size/capacity relationships, etc.).
 * If a constructor rejects the parsed values (precondition fails), deserialization fails with a typed `ParseError` (`InvalidType` / a validation variant) — it never yields a half-built or invalid object.
-* `data class`es are pure data with a total constructor, so they deserialize directly. Types with **non-trivial invariants** must expose a constructor/factory that validates, or provide a custom `Parser<T>` (§9) that calls it; the compiler will not derive a `Parser` that skips validation.
+* `data class`es are pure data with a total constructor, so they deserialize directly. Types with **non-trivial invariants** must expose a constructor that validates, or provide a custom `Parser<T>` (§9) that calls it; the compiler will not derive a `Parser` that skips validation.
 
 > Contrast with `deepCopy` (`utils.md` §7.7): `deepCopy` duplicates *already-valid in-program data* and so copies fields directly without re-running constructors. Deserialization handles *untrusted external data* and therefore must go through the constructor. The asymmetry is deliberate.
 
@@ -322,7 +326,7 @@ Deserialization in Bestie treats input as **untrusted data, never as instruction
 ```bestie
 data class Session {
     userId: int
-    @Transient token: str      // never serialized
+    @Transient own token: str = ""  // never serialized
     @Transient cache: Digest    // derived; rebuilt, not stored
 }
 ```

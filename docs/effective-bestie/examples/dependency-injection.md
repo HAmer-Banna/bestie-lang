@@ -8,12 +8,12 @@ Dependency injection means that a class receives what it needs instead of creati
 
 ```bestie
 protocol UserRepository {
-    fun find(id: int): User ?
+    fun find(id: int): own User ?
 }
 
 class SqlUserRepository impl UserRepository {
     val ref db: DbConnection
-    fun find(id: int): User ? { … }
+    fun find(id: int): own User ? { … }
 }
 
 class UserService {
@@ -23,14 +23,14 @@ class UserService {
 
 fun main() {
     val own db      = connect(databaseUrl()) catch |e| panic(e.toStr())
-    val own users   = SqlUserRepository.new(db: db)
+    val own users   = SqlUserRepository.new(db: db.address())
     val own mailer  = Mailer.new(smtpConfig())
-    val own service = UserService.new(users: users, mailer: mailer)
+    val own service = UserService.new(users: users.address(), mailer: mailer.address())
     …
 }
 ```
 
-* `main` **owns** the objects, and the classes refer to them with `ref`. It is visible who frees what.
+* `main` **owns** the objects, and the classes refer to them with `ref`. It is visible who frees what: `.address()` in a call lends an object, and `move` would give it away (`core/memory.md` §6).
 * Order is checked: a dependency must exist before it is used.
 * A test builds `UserService` with a `FakeUserRepository`, and needs nothing else.
 
@@ -71,16 +71,16 @@ class Components {
     val own mailer:  Mailer
     val own service: UserService
 
-    init(db: DbConnection, config: SmtpConfig) {
+    init(db: ptr<DbConnection>, config: ptr<SmtpConfig>) {
         this.users   = SqlUserRepository.new(db: db)
         this.mailer  = Mailer.new(config: config)
-        this.service = UserService.new(users: this.users, mailer: this.mailer)
+        this.service = UserService.new(users: this.users.address(), mailer: this.mailer.address())
     }
 }
 ```
 
 ```bestie
-val own app = Components.new(db: db, config: smtp)
+val own app = Components.new(db: db.address(), config: smtp.address())
 defer app.freeDeep()                    // frees in reverse order: service first
 ```
 

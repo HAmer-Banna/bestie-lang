@@ -11,11 +11,11 @@ open class Shape {
 class Circle ext Shape { radius: float64 }
 class Square ext Shape { side: float64 }
 
-fun area(s: Shape): float64 {
-    if (s is Circle as c) {
+fun area(s: ptr<const Shape>): float64 {
+    if (s.val is Circle as c) {
         return 3.14159 * c.radius * c.radius
     }
-    if (s is Square as q) {
+    if (s.val is Square as q) {
         return q.side * q.side
     }
     return 0.0
@@ -65,7 +65,7 @@ Use the first row that is true.
 
 Choose a function when the result depends only on its arguments, and no type would ever want its own version: `clamp(x, low, high)`, `parsePort(text)`, `sort(xs[..])`.
 
-**Do not create a class only to hold functions.** Java needs `StringUtils`; Bestie does not. A function lives in a package, and Bestie has no `static` methods (`core/oop.md` §13.2).
+**Do not create a class only to hold functions.** Java needs `StringUtils`; Bestie does not. A function lives in a package, and Bestie has no `static` methods (`core/oop.md` §13.2). The only thing you call on a type is a constructor.
 
 ```bestie
 class PriceUtils {                                  // ❌ an object with no state
@@ -74,6 +74,18 @@ class PriceUtils {                                  // ❌ an object with no sta
 
 fun withTax(p: Decimal64, rate: Decimal64): Decimal64 { … }     // ✅
 ```
+
+## Constructors
+
+A function that builds a `Color` from something else belongs to `Color`. Make it a constructor, and give it a name when `new` would not say enough (`core/oop.md` §11.12):
+
+```bestie
+Color.new(r: 255, g: 136, b: 0)      // the parts
+Color.parse("#ff8800")               // a text format
+Color.gray(128)                      // a meaning the numbers do not show
+```
+
+If the function may return an existing object, or a different type each time, it is not a constructor. Write a plain function: `openStore(url)`, `sharedLogger()`.
 
 ## Methods
 
@@ -87,14 +99,15 @@ Choose a protocol when several types do the same job, or when a test needs to re
 
 ```bestie
 protocol UserRepository {
-    fun find(id: int): User ?
+    fun find(id: int): own User ?
 }
 
 class UserService {
     val ref users: UserRepository
 
-    fun greeting(id: int): str {
-        val user = users.find(id) ?: return "Hello, guest"
+    fun greeting(id: int): own str {
+        val own user = users.find(id) ?: return "Hello, guest"
+        defer user.freeDeep()
         return "Hello, ${user.name}"
     }
 }
@@ -119,13 +132,23 @@ Classes make it easy to add a **type**. Enums make it easy to add an **operation
 ```bestie
 enum Expr {
     Number(float64),
-    Add(own Expr, own Expr),
-    Negate(own Expr)
+    Add(own AddNode),
+    Negate(own NegateNode)
 }
 
-fun evaluate(e: ptr<const Expr>): float64 { … }     // one exhaustive switch each
-fun print(e: ptr<const Expr>): str { … }
+class AddNode { left: Expr; right: Expr }
+class NegateNode { operand: Expr }
+
+fun evaluate(e: ptr<const Expr>): float64 = switch (e.val) {
+    case Expr.Number(val x) => x
+    case Expr.Add(val n)    => evaluate(n.left.address()) + evaluate(n.right.address())
+    case Expr.Negate(val n) => -evaluate(n.operand.address())
+}
+
+fun print(e: ptr<const Expr>): own str { … }     // one more exhaustive switch
 ```
+
+An `enum` is stored in place, so it cannot contain itself. The cases that have parts keep them in small node classes, which the enum owns. `expr.freeDeep()` frees the whole tree.
 
 This looks like the first example, but it is safe. The `switch` in each function must cover every case, so a new `Multiply` is an error in every function that forgets it. The `if (s is …)` chain gave no such error.
 
@@ -134,7 +157,7 @@ This looks like the first example, but it is safe. The `switch` in each function
 An extension reads like a method:
 
 ```bestie
-fun str.initials(): str { … }
+fun str.initials(): own str { … }
 
 "Ada Lovelace".initials()
 ```

@@ -62,7 +62,7 @@ The reasons follow from the platform pillars:
 * **Core defines the meaning of its own syntax** (`platform.md` §12). A processor adds declarations beside the user's; it never rewrites one.
 * **Builds are reproducible and safe.** A dependency's processor cannot read your files or reach the network while you compile.
 
-**No Lombok-style member synthesis.** A processor cannot add fields or methods *inside* a declaration, because then a class would not show what it is. It can add a separate type, extension functions, or a protocol implementation beside it — `@Builder` produces `UserBuilder` and `User.builder()`. Most of what Lombok generates is unnecessary in Bestie anyway: fields are read directly, `val` makes them read-only, and the memberwise `init` exists already (`oop.md` §11.4). `oop.md` §11.10's rule that every field is explicitly initialized has no opt-out.
+**No Lombok-style member synthesis.** A processor cannot add fields or methods *inside* a declaration, because then a class would not show what it is. It can add a separate type, extension functions, or a protocol implementation beside it — `@Builder` on `User` produces a separate class, `UserBuilder`. Most of what Lombok generates is unnecessary in Bestie anyway: fields are read directly, `val` makes them read-only, and the memberwise `init` exists already (`oop.md` §11.4). `oop.md` §11.10's rule that every field is explicitly initialized has no opt-out.
 
 ---
 
@@ -113,7 +113,7 @@ Annotations may be applied to:
 | Type declarations (`class`, `data class`, `value class`, `enum`, `protocol`) | `@deprecated("use Config2") class Config { ... }` |
 | Functions and methods, including `init` and accessors | `@pure fun area(r: float64): float64` |
 | Fields | `@expose val cache: Buffer` |
-| Function parameters | `fun handle(@Named("primary") db: Database)` |
+| Function parameters | `fun handle(@Named("primary") db: ptr<Database>)` |
 | Local bindings and expressions | `@trusted val s = (input as Score)` |
 
 An annotation declaration may restrict which of these it accepts; applying it elsewhere is a compile-time error:
@@ -151,7 +151,7 @@ This is what makes the version numbers in `platform.md` §6 a contract rather th
 
 ```bestie
 @deprecated("use 'encodeAll' — this overload cannot report partial failures")
-public fun encode(v: Value): str { ... }
+public fun encode(v: Value): own str { ... }
 
 @deprecated(
     reason      = "superseded by the allocator protocol",

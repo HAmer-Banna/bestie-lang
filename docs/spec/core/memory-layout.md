@@ -36,7 +36,7 @@ The result, per class kind:
 | ---------- | ----------------------- |
 | `class`, `data class`, `value class`, non-`virtual` `open class` | **0** |
 | `open` / `abstract class` in a `virtual` hierarchy | **4** (type word, §7) |
-| `sealed` `virtual` hierarchy | **1–2** (tag, §8); 4 for more than 65,536 types |
+| `sealed` hierarchy | **1–2** (tag, §8); 4 for more than 65,536 types |
 | tag-only `enum` | the tag is the value (§9.1) |
 | `enum` with payloads, `T ?` | a tag, or **0** when a niche exists (§9, §11) |
 | heap allocation of any of the above | **0** allocator header (§10) |
@@ -138,7 +138,7 @@ A subclass's layout **extends** its parent's layout. A `ptr<Base>` to a `Derived
 1. Every field of the parent keeps the parent's offset in every subclass.
 2. A subclass's own fields are placed by §4.1 around the parent's fields. They fill **the parent's interior holes and its tail** before growing the object.
 
-Rule 2 is safe because a `class` is never copied by value (`memory.md` §13). C++ can only reuse padding in limited cases because assigning one base object to another would overwrite the derived fields in that padding. In Bestie, the only whole-object operations on a class are move and free, and both act on the most-derived object.
+Rule 2 is safe because a `class` is never copied by value (`memory.md` §6.1, §6.7). C++ can only reuse padding in limited cases because assigning one base object to another would overwrite the derived fields in that padding. In Bestie, the only whole-object operations on a class are move and free, and both act on the most-derived object.
 
 ```bestie
 open class Base {
@@ -182,7 +182,7 @@ An object of a hierarchy with at least one `virtual` method carries a **type wor
 
 The type word is exactly 4 bytes on every target. It identifies the object's concrete class and is opaque: its value has no meaning to programs, and its encoding is the compiler's (`compiler/compiler-architecture.md` §12, *Type word and descriptors*).
 
-An `open class` with no `virtual` methods has **no** type word. Where no runtime dispatch exists, the concrete type of every value is known statically (`memory.md` §10.1.4), so nothing needs to be stored in the object.
+An `open class` with no `virtual` methods has **no** type word, unless it is sealed (§8). Nothing at run time needs its type: such an object cannot be owned, tested, or downcast through its base (`memory.md` §6.7), and it is freed only where its concrete type is known statically.
 
 ### 7.3 What the type word guarantees
 
@@ -198,7 +198,7 @@ Because the program is closed (§7.1), the compiler may also call a `virtual` me
 
 ## 8. Sealed Hierarchies — The Compact Tag
 
-A `sealed` `virtual` hierarchy (`oop.md` §12.1) replaces the type word with a **tag**: the smallest unsigned integer that distinguishes all its concrete types.
+A `sealed` hierarchy (`oop.md` §12.1) has a **tag** instead of the type word: the smallest unsigned integer that distinguishes all its concrete types. It has one even without `virtual` methods, because `is`, `switch`, and freeing through the base read it.
 
 | Concrete types | Tag |
 | -------------- | --- |

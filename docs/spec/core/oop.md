@@ -109,7 +109,7 @@ Bestie supports **multiple explicit class shapes**, each with strict guarantees.
 ```bestie
 data class User {
     id: int
-    name: str
+    own name: str
 }
 ```
 
@@ -117,6 +117,7 @@ data class User {
 
 * All fields are implicitly `val` — `var` fields are **forbidden**
 * Fields holding collections must use the `immutable` variation (`List<T>.immutable`, `Map<K,V>.immutable`)
+* Text is held as `own name: str`. A `data class` with an `own` field is moved instead of copied; one without is copied (`memory.md` §4.4)
 * Cannot be open or inherited
 * Cannot declare `protected` members
 * Inner classes must be `private value class` only
@@ -126,7 +127,7 @@ data class User {
 **Construction:**
 
 * Always receives a compiler-generated memberwise `init()` (see section 11.4)
-* `init()` may not be fallible — `data class` construction cannot return `!`
+* `init()` may not be fallible — `.new` on a `data class` cannot return `!`. A named `init`, such as `init parse(text: str): ! ParseError`, may (§11.12)
 * `virtual` calls in `init()` are impossible (no virtual methods permitted)
 * Declaring an explicit `init` replaces the generated one; visibility on that `init` restricts construction (§11.8)
 
@@ -158,6 +159,7 @@ value class Point {
 **Rules:**
 
 * Cannot contain `own` fields
+* May hold a view, such as `text: str` or a `slice<T>`. The type is then a view itself (`types.md` §6)
 * Cannot be open
 * Inner classes forbidden
 
@@ -274,7 +276,7 @@ Standard object with identity
 
 ```bestie
 class File {
-    path: str
+    own path: str
 }
 ```
 
@@ -363,14 +365,14 @@ Protocols define **behavior only**, not state.
 
 ```bestie
 protocol Printable {
-    fun print(): str
+    fun print(): own str
 }
 ```
 
 **Rules:**
 
 * No fields
-* Methods only
+* Methods only, plus named constructors that the implementing type must provide (§11.12)
 * Default implementations allowed
 * No instance state
 * Static dispatch by default
@@ -485,11 +487,16 @@ Casting in Bestie is **explicit, directional, and binding-aware**.
 Allowed when moving **from concrete to abstraction**.
 
 ```bestie
-val s: Shape = Circle.new()
-val p: Printable = Circle.new()
+val own s: Shape = Circle.new()           // owned as a Shape
+val own p: Printable = Circle.new()
+
+val own c = Circle.new()
+describe(c.address())                     // ptr<Circle> where a ptr<const Shape> is expected
 ```
 
 * Always safe
+* The object is the same one, at the same address. It is never copied or cut down to the base part (`memory.md` §6.7)
+* Owning an object as its base needs a base with a `virtual` or `abstract` method, or a sealed one, so that freeing it finds the real type. Pointing at it as its base always works
 * Compile-time verified
 * Preserves early binding unless `virtual` is involved
 
@@ -500,14 +507,18 @@ val p: Printable = Circle.new()
 Required when moving **from abstraction to concrete**.
 
 ```bestie
-val c: Circle = s as Circle
+val r = (s as Circle).radius              // use it in place
+val c = (s as Circle).address()           // ptr<Circle> — point at it
+val own k = (move s) as Circle            // take it over; s is invalid afterwards
 ```
+
+The cast gives **the same object** with another type. It does not make a second owner, so `val c = s as Circle` is a compile-time error for a `class`, as `val b = a` is (`memory.md` §6.6). When `s` is a pointer, cast the object it points at: `(s.val as Circle).address()`, which stays read-only if `s` is a `ptr<const Shape>`.
 
 Rules:
 
 * Must use `as`
 * Fails at compile time if statically impossible
-* Runtime check exists only for `virtual` and sealed hierarchies
+* Runtime check exists only for `virtual` and sealed hierarchies; on any other base, a downcast is a compile-time error
 * Sealed hierarchies may lower the check to a compact type-tag test
 * Runtime check uses compiler-emitted type metadata, not reflection APIs
 * **A failed check panics**, in every build mode, and the message names both types: `cast failed: Rectangle is not a Circle` (`exceptions.md` §4.1)
@@ -517,7 +528,7 @@ Rules:
 
 ```bestie
 if (s is Circle as c) { … } else { … }     // may be something else
-val c = s as Circle                        // must be a Circle, or the program is wrong
+val c = (s as Circle).address()            // must be a Circle, or the program is wrong
 ```
 
 This differs from `try (n as Errno)` (§3.3) and `try (x as Score)` (`lang.md` §6.2) on purpose. Those check **data**, which often comes from outside the program and can be wrong in a correct one, so they return an error.
@@ -527,8 +538,8 @@ This differs from `try (n as Errno)` (§3.3) and `try (x as Score)` (`lang.md` �
 ### 5.3 Class ↔ Protocol Casting
 
 ```bestie
-val p: Printable = Circle.new()
-val c: Circle = p as Circle
+val own p: Printable = Circle.new()
+val c = (p as Circle).address()
 ```
 
 Rules:
@@ -560,10 +571,12 @@ val matched: bool = shape is Circle
 
 `is` only performs a *runtime* test where a runtime type actually exists:
 
-* `virtual` hierarchies (`open` / `abstract class`) — the check reads compiler-emitted type metadata.
+* `virtual` hierarchies (`open` / `abstract class` with a `virtual` or `abstract` method) — the check reads compiler-emitted type metadata.
 * Sealed hierarchies — the check lowers to a compact type-tag comparison (no metadata pointer walk).
 
 In both cases the test uses compiler-emitted type information, **never reflection or a general RTTI API**.
+
+An `open class` with neither has no run-time type. Testing or downcasting such an object through its base is a compile-time error (`memory.md` §6.7).
 
 **Static (compile-time) resolution:**
 
@@ -584,27 +597,32 @@ open class Shape {
 class Circle ext Shape { radius: float64 }
 class Rectangle ext Shape { width: float64; height: float64 }
 
-fun describe(s: Shape): str {
-    if (s is Circle as c) {
+fun describe(s: ptr<const Shape>): own str {
+    if (s.val is Circle as c) {
         return "circle r=${c.radius}"            // c: Circle
     }
-    if (s is Rectangle as r) {
+    if (s.val is Rectangle as r) {
         return "rect ${r.width}x${r.height}"     // r: Rectangle
     }
     return "unknown shape"
 }
+
+val own shape: Shape = Circle.new(radius: 2.0)
+println(describe(shape.address()))               // still ours; describe can only read it
 ```
+
+`describe` only looks at the shape, so it takes a `ptr<const Shape>`. A plain `s: Shape` is a compile-time error, because a `class` cannot be copied into a parameter (`memory.md` §6.1). The test is written on the object, `s.val`, and not on the pointer.
 
 The name exists only where the test is known to have succeeded: in the block, and in the rest of an `and` chain to the right of the test.
 
 ```bestie
-if (s is Circle as c and c.radius > 10.0) { highlight(c) }
+if (s is Circle as c and c.radius > 10.0) { highlight(c.address()) }
 
 if (s is Circle as c or s is Rectangle) { … }    // ❌ compile error: c may not exist in the block
 if (not (s is Circle as c)) { … }                // ❌ compile error: c never exists in the block
 ```
 
-* `c` is **the same object** as `s`, not a copy. Like an `if`-let binding, it is a borrow (`absence.md` §5): it can be read and mutated through as far as `s` can, but not moved, freed, or stored, and `s` cannot be assigned, moved, or freed inside the block.
+* `c` is **the same object** as `s`, not a copy: a second name for it, by the rules of `memory.md` §6.6. It can be read and mutated through as far as `s` can, so it is read-only in `describe` above. It cannot be moved, freed, or stored, and `s` cannot be assigned, moved, or freed inside the block. Pass it on with `c.address()`.
 * `c` cannot be reassigned, as with `val`.
 * The type of `s` itself does not change. Bestie has no smart casts: the new type always comes with a name in the source.
 * There is one test and no second check. The code is the same as a test followed by an unchecked cast in C.
@@ -686,10 +704,10 @@ This is Swift's choice, for the same reason. Kotlin's `public` default exposes t
 
 ```bestie
 private class JsonWriter impl Serializer {   // usable only in this file
-    fun write(v: Value): str { ... }
+    fun write(v: Value): own str { ... }
 }
 
-public fun encode(v: Value): str {
+public fun encode(v: Value): own str {
     return JsonWriter.new().write(v)          // fine — same file
 }
 ```
@@ -734,7 +752,7 @@ For construction rules specific to inner classes — including how the outer `in
 
 ### 9.1.1 Consuming Methods (`own this`)
 
-A method may **consume** its receiver by declaring the receiver `own this`. Calling it discharges the instance's ownership obligation, and the binding is invalid afterwards — exactly as if it had been passed to a `fun f(own x: T)` (`memory.md` §6.2).
+A method may **consume** its receiver by declaring the receiver `own this`. Calling it discharges the instance's ownership obligation, and the binding is invalid afterwards — exactly as if it had been passed to a `fun f(own x: T)` (`memory.md` §6.2). It needs the owner: it cannot be called through a `ptr<T>`.
 
 ```bestie
 class Transaction {
@@ -869,7 +887,7 @@ Rules:
 
 ### 11.1 Construction Call Site — `Type.new(...)`
 
-The only way to construct a value at a call site is **`Type.new(...)`**. Arguments, if any, go on `.new`. There is no separate `Type(...)` expression and no `Type.init(...)` at the call site.
+A value is constructed at a call site with **`Type.new(...)`**, or with the name of a constructor that has one, such as `Regex.compile(...)` (§11.12). Arguments, if any, go on the call. There is no separate `Type(...)` expression and no `Type.init(...)` at the call site.
 
 ```bestie
 User.new()
@@ -879,8 +897,8 @@ Connection.new("localhost", 9000)
 
 Internally the language still has two phases; the call site writes one verb:
 
-1. **`init(...)` — declaration and internal delegation.** Written only inside the type: the `init(...)` overloads, `super.init(...)`, and `this.init(...)` (§11.3, §11.5). `init` is never part of the external call.
-2. **`.new(...)` — materialization.** Selects the matching `init(...)` overload, allocates storage (heap for reference classes, yielding an `own Type`; stack/inline for `value` and `data` classes), then runs the prologue, the `super.init(...)` chain, and field initialization (§11.2).
+1. **`init(...)` — declaration and internal delegation.** Written only inside the type: the `init(...)` overloads, `super.init(...)`, and `this.init(...)` (§11.3, §11.5). The word `init` is never part of the external call.
+2. **`.new(...)` — materialization.** Selects the matching `init(...)` overload, allocates storage (heap for reference classes, yielding an `own Type`; stack/inline for `value` and `data` classes), then runs the prologue, the `super.init(...)` chain, and field initialization (§11.2). A named constructor does exactly the same with the `init` of that name.
 
 The two phases are **one atomic construction**. A partially-constructed object is never observable. The caller receives a fully-initialized object or an error (§11.6).
 
@@ -896,9 +914,9 @@ User.init(id: 1).new()         // ❌ verbose form, not in the language
 User.new().init(id: 1)         // ❌ would expose an uninitialized object
 ```
 
-`free()` and `freeDeep()` still take **no arguments**. Arguments belong only to `.new(...)`.
+`free()` and `freeDeep()` still take **no arguments**. Arguments belong only to construction.
 
-Construction may be restricted with visibility on `init` (§11.8). There is no type that refuses `.new` and offers a differently-named factory instead: `thread`, `Fiber`, and every collection are constructed with `.new` like everything else (§13.2).
+Construction may be restricted with visibility on `init` (§11.8). `.new` is the default everywhere: `thread`, `Fiber`, and every collection are constructed with it. A type uses a name only for the reasons in §11.12.
 
 ---
 
@@ -908,7 +926,7 @@ Fields are initialized in **declaration order**, top to bottom, as they appear i
 
 ```bestie
 class Connection {
-    host: str        // initialized first
+    own host: str    // initialized first
     port: int        // initialized second
     socket: Socket   // initialized third
 }
@@ -929,10 +947,10 @@ In a derived class, every `init()` must call `super.init(...)` **exactly once** 
 
 ```bestie
 open class Shape {
-    color: str
+    own color: str
 
-    init(color: str) {
-        this.color = color
+    init(own color: str) {
+        this.color = move color
     }
 }
 
@@ -941,7 +959,7 @@ class Circle ext Shape {
 
     init(color: str, radius: int): ! ShapeError {
         if radius <= 0 { return ShapeError.BadRadius }   // prologue: validate before building the base
-        super.init(color)                      // ends the prologue; base now initialized
+        super.init(color.toStr())              // our own copy of the text; ends the prologue; base now initialized
         this.radius = radius                   // derived fields follow
     }
 }
@@ -982,7 +1000,7 @@ data class Point {
 
 Rules:
 
-* The compiler-generated init is **removed entirely** once any explicit `init()` is declared. No implicit default-argument constructor is retained.
+* The compiler-generated init is **removed entirely** once any explicit `init` is declared, with or without a name. No implicit default-argument constructor is retained.
 * For a derived class with no explicit `init()`, the compiler generates a memberwise init that calls `super.init(...)` for the base fields first, then initializes derived fields, in declaration order.
 * `data class` and `value class` always receive a compiler-generated memberwise init unless an explicit `init` is declared.
 * If a field has no default value and no `init()` is declared, the field **must** appear as a parameter in the generated init — there is no zero-initialization of arbitrary types.
@@ -996,9 +1014,17 @@ class UserService {                                        // ✅
     val ref db: Database
     val ref logger: Logger
 }
-// generated: init(db: Database, logger: Logger)
-// called as: UserService.new(db: theDb, logger: theLogger)
+// generated: init(db: ptr<Database>, logger: ptr<Logger>)
+// called as: UserService.new(db: theDb.address(), logger: theLogger.address())
 ```
+
+The qualifier of a field decides how its generated parameter is passed, so the call shows what happens to each object (`memory.md` §6):
+
+| Field | Generated parameter | Call |
+| ----- | ------------------- | ---- |
+| `x: int` — a value | `x: int` | `x: 3` |
+| `own leader: Employee` | `own leader: Employee` | `leader: move ann`, or a new object |
+| `ref db: Database` | `db: ptr<Database>` | `db: theDb.address()` |
 
 The generated memberwise initializer already provides everything a header constructor would, from a declaration that also states each field's ownership qualifier (`memory.md` §10.1.1) — which a parameter list has no natural place for. Adding a second spelling for the same construction would mean two places to look for a field list, and Bestie keeps one spelling per idea.
 
@@ -1010,16 +1036,16 @@ A class may declare multiple `init()` overloads, distinguished by parameter type
 
 ```bestie
 class Server {
-    host: str
+    own host: str
     port: int
 
-    init(host: str, port: int) {
-        this.host = host
+    init(own host: str, port: int) {
+        this.host = move host
         this.port = port
     }
 
-    init(host: str) {
-        this.init(host, port: 80)    // delegating constructor
+    init(own host: str) {
+        this.init(move host, port: 80)    // delegating constructor
     }
 }
 ```
@@ -1041,12 +1067,12 @@ Rules:
 errors ConnectionError { InvalidHost, PortOutOfRange }
 
 class Connection {
-    host: str
+    own host: str
     port: int
 
     init(host: str, port: int): ! ConnectionError {
         if port > 65535 { return ConnectionError.PortOutOfRange }
-        this.host = host
+        this.host = host.toStr()        // copy the text only once the input is valid
         this.port = port
     }
 }
@@ -1094,9 +1120,10 @@ Construction is restricted with **visibility on `init`**, not with annotations. 
 
 | Goal | Spelling |
 | ---- | -------- |
-| No `Type.new(...)` outside the module; a factory `.new` overload inside it | `init` with default (`internal`) visibility |
+| No `Type.new(...)` outside the module; it still works inside | `init` with default (`internal`) visibility |
 | No `Type.new(...)` outside the declaring type | `private init` |
-| No user-visible construction path at all | `private init`, no public factory |
+| Construction only through a named constructor | `private init`, and a `public init name(...)` (§11.12) |
+| No user-visible construction path at all | every `init` is `private` |
 
 ```bestie
 class DbHandle {
@@ -1166,20 +1193,21 @@ There is no "zero state" implicitly assigned to any type. Absence of a value is 
 ```bestie
 class Session {
     userId: int
-    token: str ?                 // explicitly absent until authenticated
+    own token: str ?             // explicitly absent until authenticated
 
     init(userId: int) {
         this.userId = userId
         this.token = absent
     }
 
-    fun authenticate(tok: str) {
-        this.token = tok         // a T is accepted where T ? is expected
+    fun authenticate(own tok: str) {
+        if (val own old = move this.token) { old.free() }
+        this.token = move tok    // a T is accepted where T ? is expected
     }
 }
 ```
 
-Using `T ?` for lazy or conditional fields makes the absent state a first-class part of the type. The caller must handle both present and absent — no accidental null dereference, no silent missing-value bug. Named constructors come from lib; `if-let` on `token` needs no import.
+Using `T ?` for lazy or conditional fields makes the absent state a first-class part of the type. The caller must handle both present and absent — no accidental null dereference, no silent missing-value bug.
 
 ---
 
@@ -1217,6 +1245,95 @@ c.free()    // runs c.deinit(), then releases c's storage
 * `deinit()` is **not** invoked on construction failure. If a fallible `init()` returns an error, only the already-initialized fields are dropped in reverse order (§11.6); a never-completed object has no `deinit()`. `deinit()` pairs only with a *completed* `init()`.
 * A `panic` inside `deinit()` terminates the program immediately, consistent with the language-wide no-unwind guarantee. Fields not yet dropped are not cleaned up.
 * Only reference class kinds may declare `deinit()`: `class`, `open class`, `abstract class`. `value class`, `data class`, and `enum` cannot — they hold no `own`/`ref` fields (`memory.md` §10.1.1) and thus own no resource requiring teardown. An `enum` with an `own` payload still has its owned field freed by `freeDeep()`, but hosts no `deinit()` body.
+
+---
+
+### 11.12 Named Constructors — `init name(...)`
+
+An `init` may have a name. The call site then uses that name in place of `new`:
+
+```bestie
+class Regex {
+    public init compile(pattern: str): ! RegexError { ... }
+}
+
+value class Color {
+    r: uint8
+    g: uint8
+    b: uint8
+
+    init(r: uint8, g: uint8, b: uint8) {
+        this.r = r
+        this.g = g
+        this.b = b
+    }
+
+    init gray(level: uint8) {
+        this.init(r: level, g: level, b: level)
+    }
+
+    init parse(text: str): ! ParseError { ... }       // "#ff8800"
+}
+
+val own re = try Regex.compile(pattern)
+val c1 = Color.new(r: 255, g: 136, b: 0)
+val c2 = Color.gray(128)
+val c3 = try Color.parse("#ff8800")
+```
+
+**It is a constructor, not a function.** The body fills in `this`; it does not return an object. So a reader of `Type.name(...)` always knows what comes back: a **new** `Type`, owned by the caller when `Type` is a `class`. It is never a shared or cached object, never a subclass, and never some other type. A Java static factory promises none of this.
+
+**When to use a name.** `new` is the default. Add a name only when `new` would not tell the reader what happens:
+
+| Situation | Write |
+| --------- | ----- |
+| The arguments are the parts of the object | `Point.new(x: 3, y: 4)` |
+| The argument's type already explains itself | `Pcg32.new(seed)`, `BigInt.new(1_000)` |
+| The number has a unit that should stay with it | A newtype: `Duration.new(30 as Seconds)` (`lang.md` §6.1) |
+| The argument is text or bytes in some format | `Color.parse(text)`, `Regex.compile(pattern)` |
+| Two constructors take the same types and mean different things | `Matrix<float64>.zeros(3, 3)`, `DateTimeFormatter.ofPattern(p)` |
+
+A constructor that reads the type's usual text form is called `parse`.
+
+**Rules:**
+
+* A named `init` follows every rule of a plain one: field order (§11.2), the prologue and `super.init(...)` (§11.3), failure with `!` (§11.6), no virtual calls (§11.7), and visibility (§11.8). It is `internal` unless declared otherwise.
+* The name is `camelCase`. It cannot be `new`, and a type cannot use one name for both a constructor and a method, field, or variation. Constructors of the same name may be overloaded, like plain ones (§11.5).
+* **Only a plain `init` can be delegated to.** `this.init(...)` and `super.init(...)` always mean the ones without a name. An `open class` that has only named constructors therefore cannot be extended; give it a plain `init`, `protected` if only subclasses should use it.
+* **Constructors are not inherited**, with or without a name. `Circle` does not get `Shape`'s.
+* Declaring one removes the generated memberwise `init`, as any `init` does (§11.4). A type that validates in `parse` does not keep an unchecked `new` by accident. To have both, write both.
+* It is declared inside the type: a `class`, `open class`, `immutable class`, `value class`, or `data class`. An `abstract class` cannot be constructed, so it has none. An extension cannot add one, because it could not see the private fields; outside the type, write an ordinary function.
+* An `@pure` constructor works in a `const` initializer (`lang.md` §4.1).
+
+**In generic code.** A protocol may require a named constructor. Generic code can then create a `T` without having one first:
+
+```bestie
+protocol Zero {
+    init zero()
+}
+
+value class Money impl Zero, Addable<Money> {
+    var cents: int64
+
+    init(cents: int64) { this.cents = cents }
+    init zero() { this.cents = 0 }
+
+    fun add(other: Money): Money = Money.new(cents: this.cents + other.cents)
+    fun addAssign(other: Money) { this.cents += other.cents }
+}
+
+fun <T impl Zero, Addable<T>> sum(xs: slice<T>): T {
+    var total = T.zero()              // correct for an empty slice too
+    for (x in xs) { total += x }
+    return total
+}
+```
+
+* `T.zero()` is resolved when `sum` is compiled for a concrete type. It is a direct call, never a virtual one.
+* It gives a `T`, or an `own T` when `T` is a `class`.
+* The protocol declares the signature only. There is no default body, because a protocol has no fields to fill in.
+* A plain `init` cannot be required: its parameters are the parts of one particular type.
+* Because constructors are not inherited, a subclass of a class that implements such a protocol must declare its own. Leaving it out is a compile-time error at the subclass. An `abstract class` passes the duty on to its concrete subclasses.
 
 ---
 
@@ -1282,7 +1399,7 @@ Rules:
 
 ## 13. Type-Level Members
 
-A member that belongs to the **type** rather than to an instance comes in exactly two forms, and neither needs a keyword of its own.
+A member that belongs to the **type** rather than to an instance is either a constant or a constructor. Neither needs a `static` keyword.
 
 ### 13.1 Type-level constants — a `const` in the type body
 
@@ -1290,7 +1407,7 @@ A member that belongs to the **type** rather than to an instance comes in exactl
 
 ```bestie
 class Connection {
-    val host: str
+    val own host: str
 
     const DEFAULT_PORT: int = 5432
 }
@@ -1302,11 +1419,11 @@ It follows `lang.md` §4.1 exactly: compile-time evaluated, inlined as an immedi
 
 The numeric limits (`int32.MAX`, `float64.EPSILON`) are compiler-known constants of the same shape, not user declarations — see `constants.md` §3.
 
-### 13.2 Type-level functions — there are none; use `.new(...)`
+### 13.2 Type-level functions — there are none; use a constructor
 
 Bestie has **no `static fun`**, and no `static` keyword at any layer.
 
-Every type-level function that a factory would need is a **constructor**, and §11.1 already settles that constructors are spelled `Type.new(...)`. So the factory *is* `.new`:
+What other languages write as a static factory is a **constructor** in Bestie: `Type.new(...)`, or a named one (§11.12).
 
 ```bestie
 List<int>.new()                 // empty list
@@ -1315,11 +1432,12 @@ Set<int>.new(1, 2, 3)           // varargs init — fp.md §9
 thread.new(body)                // no special-cased construction path
 Channel<int>.new(16)
 Connection.new(host)            // fallible init — §11.6
+BigInt.parse(text)              // named init — §11.12
 ```
 
-There is no second construction verb. `of` and `build` do not exist as language forms.
+So `Type.name(...)` has one meaning for a class: it constructs a `Type`. The core types follow the same shape with built-in constructors, such as `array<int>[8].fill(0)` (`types.md` §5) and `ptr<T>.fromAddr(u)`, which gives a `ptr<T> ?` because the address may be zero (`memory.md` §8.7). The one other use of a type before the dot is `A.greet(this)`, which picks a protocol's default method and is given an instance (§4.2).
 
-**Alternative constructors that differ in meaning, not in type**, are distinguished with a newtype (`lang.md` §6.1) rather than with a distinct function name. Overload resolution then works normally, and the unit travels with the value:
+**Constructors that differ only in a unit** use a newtype (`lang.md` §6.1) rather than a name. Overload resolution then works normally, and the unit travels with the value:
 
 ```bestie
 type Seconds as int64
@@ -1329,9 +1447,9 @@ Duration.new(30 as Seconds)
 Duration.new(30 as Millis)
 ```
 
-**A function that needs no instance and constructs nothing is a top-level `fun`.** Bestie has no rule forcing functions into a type's namespace, so `bestie.lib.math.identity(3)` is a plain function, not `Matrix.identity(3)`.
+**A function that needs no instance and constructs nothing is a top-level `fun`.** Bestie has no rule forcing functions into a type's namespace, so pausing the current fiber is `sleep(d)`, not `Fiber.sleep(d)`, and reading the clock is `now()`, not `Instant.now()`. The package already says where the function comes from.
 
-**Restricting construction** is a visibility question, not a keyword question. An `init` declared without `public` is `internal` (§7), so `Type.new(...)` is already unavailable outside the module; `private init` narrows it to the declaring type, leaving a factory `.new` overload as the only way in.
+**Restricting construction** is a visibility question, not a keyword question. An `init` declared without `public` is `internal` (§7), so `Type.new(...)` is already unavailable outside the module; `private init` narrows it to the declaring type, leaving its other constructors, named or not, as the only way in.
 
 **What this is not.** There is no companion object, no namespace for free functions, no per-type storage, and no singleton mechanism. Bestie has no language-level singleton (section 15) and no mutable global state created by a keyword — a process-wide mutable value needs `threadlocal` (`concurrency.md` §7) or an explicit atomic / lock from `bestie.lib.concurrency`.
 

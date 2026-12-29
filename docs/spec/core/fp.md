@@ -138,7 +138,7 @@ Local functions are **named helpers nested inside a function, method, or block**
 They parallel inner classes (`core/oop.md` §8): **lexically nested, not implicitly bound**.
 
 ```bestie
-fun process(items: List<int>): int {
+fun process(items: slice<int>): int {
     fun clamp(x: int): int {
         if (x < 0) { return 0 }
         if (x > 100) { return 100 }
@@ -201,18 +201,18 @@ There is no distinct “nested method” form that implicitly binds outer `this`
 
 * Inside a method body, a nested `fun` is a **local function**, not a method
 * It does **not** receive or capture `this` implicitly
-* To use the receiver, pass `this` (or a field) as an ordinary parameter
+* To use the receiver, pass `this.address()` (or a field) as an ordinary parameter
 
 ```bestie
 class Counter {
     var value: int = 0
 
     fun bumpTwice(): int {
-        fun step(c: Counter): void {
-            c.value += 1
+        fun step(c: ptr<Counter>): void {
+            c.val.value += 1
         }
-        step(this)
-        step(this)
+        step(this.address())
+        step(this.address())
         return this.value
     }
 }
@@ -308,7 +308,7 @@ Rules:
 * Caller always receives `User ?` — no hidden null, no truthiness check
 * Compiler enforces exhaustiveness — the absent case must be handled
 * No implicit exceptions, no sentinel values
-* Optional **parameters and fields** use the same syntax: `fun connect(host: str, port: int ?)`, `val token: str ?`. `?` is not return-only.
+* Optional **parameters and fields** use the same syntax: `fun connect(host: str, port: int ?)`, `val port: int ?`. `?` is not return-only.
 
 There is no named `option<T>` type and no constructors to import — `T ?` is the only spelling. In expression position the absent value is written `absent` (`absence.md` §2); presence needs no constructor, since a `T` is accepted wherever a `T ?` is expected.
 
@@ -655,7 +655,7 @@ Inside a generic parameter list, `fn(T) -> R` is also a **constraint**: `F impl 
 ```bestie
 fun <C impl Iterable<T>, T, R, F impl fn(T) -> R> map(xs: C, f: F): List<R>
 
-val ys = map(nums, x => x * 2)
+val own ys = map(nums[..], x => x * 2)
 ```
 
 This is the form that compiles to what a C programmer writes by hand. `F` is the lambda's own type, so the call `f(x)` inside `map` is a **direct call to known code**, and the inliner sees `x * 2` in the loop. A non-capturing `F` is zero bytes and passing it costs nothing; a capturing `F` is passed as its captures, like any value.
@@ -664,7 +664,7 @@ This is the form that compiles to what a C programmer writes by hand. `F` is the
 
 ```bestie
 class Button<F impl fn() -> void> {
-    val label: str
+    val own label: str
     val onClick: F
 }
 
@@ -759,7 +759,7 @@ Properties:
 Where the lambda is written against an **expected function shape** — an argument to a parameter of type `fn(T) -> R`, `fn[](T) -> R`, `foreign fn(T) -> R`, or `F impl fn(T) -> R`, or a binding with a declared function type — the parameter types may be left out. A single untyped parameter needs no parentheses:
 
 ```bestie
-val ys = map(nums, x => x * 2)
+val own ys = map(nums[..], x => x * 2)
 sort(people[..], (a, b) => a.age < b.age)
 val h: fn(int) -> int = x => x + 1
 ```
@@ -891,7 +891,7 @@ Rules:
 `[move x]` moves an `own` value into the lambda. The outer binding is invalid afterward, exactly as after any `move` (`memory.md` §5).
 
 ```bestie
-val own conn = try Connection.open(addr)
+val own conn = try Connection.new(addr)
 val own send = [move conn](msg: str) => conn.write(msg)
 send("hello")
 send("world")
@@ -1229,11 +1229,13 @@ protocol Comparator {
     fun compare(a: int, b: int): int
 }
 
-fun sortWith(values: List<int>, cmp: Comparator): List<int> { ... }
+fun sortWith(values: slice<var int>, cmp: Comparator): void { ... }
 
 // A lambda is accepted directly — no named class required.
-val sorted = sortWith(values, (a: int, b: int) => a - b)
+sortWith(values[..], (a: int, b: int) => a - b)
 ```
+
+A lambda with copyable captures is copyable, so it fits a plain `cmp: Comparator`. A `class` that implements `Comparator` does not, and a function that should accept one takes `cmp: ptr<const Comparator>` (`memory.md` §6.1).
 
 Rules:
 
@@ -1256,7 +1258,7 @@ Guidelines:
 * Favor transformation over mutation
 
 ```bestie
-val users2 = bestie.lib.functional.map(users, u => u.withName("Alice"))   // u: User, from map's signature (§7.2)
+val users2 = bestie.lib.functional.map(users[..], u => u.withName("Alice"))   // u: User, from map's signature (§7.2)
 ```
 
 Enforced by:

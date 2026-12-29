@@ -30,11 +30,11 @@ Every type in this library has an explicit class kind. The rationale is:
 | `Duration` | `value class` | Same shape and purpose as `Instant` |
 | `Date` | `value class` | Three ints; lightweight; inlined everywhere |
 | `Time` | `value class` | Four ints; same reasoning |
-| `TimeZone` | `data class` | Contains `str` field — cannot be `value class`; structural equality is meaningful (same id + offset = same zone); immutable |
+| `TimeZone` | `data class` | Two small fields; structural equality is meaningful (same zone + offset = same value); immutable, and freely copyable |
 | `DateTime` | `data class` | Composite of value types; structural equality correct; immutable |
 | `DateTimeFormatter` | `class` | Stateful (holds parse/format pattern); has identity |
 
-**Field ownership:** All fields across `Instant`, `Duration`, `Date`, `Time`, `TimeZone`, and `DateTime` are value types — either primitives or other value/data classes. No field carries an `own` or `ref` qualifier. There is no heap allocation in any of these types; ownership accounting is not needed. `DateTimeFormatter` owns its internal pattern string by value.
+**Field ownership:** All fields across `Instant`, `Duration`, `Date`, `Time`, `TimeZone`, and `DateTime` are value types — either primitives or other value/data classes. No field carries an `own` or `ref` qualifier. There is no heap allocation in any of these types; ownership accounting is not needed. `DateTimeFormatter` owns its pattern, an `own str`.
 
 ---
 
@@ -58,8 +58,8 @@ Protocols implemented: `impl Equable<Instant>, Comparable<Instant>, Hashable<Ins
 
 ```bestie
 val a: Instant = ...
-val b: Instant = a + Duration.ofSeconds(60)   // Addable<Duration>
-val d: Duration = b - a                        // see Arithmetic section
+val b: Instant = a + Duration.new(60 as Seconds)   // Addable<Duration>
+val d: Duration = b - a                             // see Arithmetic section
 ```
 
 ---
@@ -79,7 +79,7 @@ value class Duration {
 
 Protocols implemented: `impl Equable<Duration>, Comparable<Duration>, Hashable<Duration>, Addable<Duration>, Subtractable<Duration>, Negatable`
 
-Construction distinguishes units with **newtypes** rather than differently-named factories, so ordinary overload resolution applies and the unit travels with the value (`core/oop.md` §13.2):
+Construction distinguishes units with **newtypes** rather than named constructors, so ordinary overload resolution applies and the unit travels with the value (`core/oop.md` §11.12):
 
 ```bestie
 type Seconds as int64
@@ -155,32 +155,30 @@ Note: `date`, `time`, and `zone` carry no `own` or `ref` qualifier because all t
 
 ```bestie
 data class TimeZone {
-    val id: str          // IANA identifier, e.g. "America/New_York" or "UTC"
+    val zone: uint16     // the zone's number in the time zone database
     val offset: Duration // base UTC offset — embedded by value, no own/ref
+
+    fun id(): str        // IANA identifier, e.g. "America/New_York" or "UTC"
 }
 ```
 
 Rules:
 
 * No implicit local zone
-* UTC must be explicit: `utc()` or a zero-offset `TimeZone.new(...)`
+* UTC must be explicit: `TimeZone.utc()` or a zero-offset `TimeZone.new(...)`
 * Platform-specific zones (with DST rules) are loaded via `bestie.api.os` and wrapped in a `TimeZone`
-* Structural equality: two `TimeZone` values with the same `id` and `offset` are equal
-* `id` is a `str` (value type — no `own`/`ref` qualifier needed)
+* Structural equality: two `TimeZone` values with the same `zone` and `offset` are equal
+* **A `TimeZone` holds no text.** It keeps a number, and `id()` returns a view of the name in the time zone database, which is never freed while the program runs. This keeps `TimeZone` and `DateTime` small and copyable; an `own str` field would make both move-only (`core/memory.md` §4.4)
 * `offset` is a `Duration` (value class — embedded inline)
 
 Construction:
 
 ```bestie
-TimeZone.new(Duration.new(0 as Seconds))       // UTC — a zero-offset zone
+TimeZone.utc()                                 // UTC — a zero-offset zone
 TimeZone.new(Duration.new(19_800 as Seconds))  // fixed offset, e.g. UTC+5:30
 ```
 
-`utc()` is a top-level function in this package, not a type-level one — it constructs nothing that `.new` cannot, and a function needing no instance is a plain `fun` (`core/oop.md` §13.2):
-
-```bestie
-fun utc(): TimeZone
-```
+`utc` is a named constructor (`core/oop.md` §11.12). It builds the same value as a zero offset does, and says so.
 
 ---
 
@@ -233,11 +231,15 @@ Rules:
 errors DateTimeParseError {
     InvalidFormat,
     OutOfRange,
-    InvalidZone
+    InvalidZone,
+    InvalidPattern      // the pattern given to ofPattern is malformed
 }
 
 class DateTimeFormatter {
-    fun format(dt: DateTime): str
+    @pure public init iso8601()
+    @pure public init ofPattern(own pattern: str): ! DateTimeParseError
+
+    fun format(dt: DateTime): own str
     fun parseDateTime(text: str, zone: TimeZone): DateTime ! DateTimeParseError
 }
 ```
@@ -248,15 +250,17 @@ class DateTimeFormatter {
 * It has identity (two formatters with the same pattern are distinct objects)
 * Parsing is a stateful, fallible operation
 
-Construction uses `.new(...)` with a non-`public` `init` (`core/oop.md` §11.8, §13.2):
+Both constructors are named (`core/oop.md` §11.12), because `new("yyyy-MM-dd")` would not say that the text is a pattern. There is no `.new`:
 
 ```bestie
-val fmt = DateTimeFormatter.iso8601()
-val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+const LOG_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")    // checked at compile time
+
+val own iso = DateTimeFormatter.iso8601()
+val own fmt = try DateTimeFormatter.ofPattern(config.dateFormat.toStr())  // known only at run time
 ```
 
 ```bestie
-val text = fmt.format(dt)
+val own text = fmt.format(dt)
 val parsed = fmt.parseDateTime(text, zone) catch |err| { ... }
 ```
 
@@ -282,7 +286,7 @@ This library intentionally avoids:
 * Implicit system time
 * Global clocks
 * Locale-dependent formatting
-* Overloaded constructors
+* Constructors with an unstated unit — `Duration.new(30)` does not compile (§3.2)
 * Magical "now" calls
 
 System time comes from `bestie.api.os`.

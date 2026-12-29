@@ -100,7 +100,7 @@ These work from the first instruction of the entry function, with no runtime and
 * `MmioRegion<T>` and the rest of `bestie.api.memory`
 * Statically dispatched calls, protocols, generics, and `virtual` dispatch — dispatch needs no runtime tables beyond the program's own `.rodata` (`memory-layout.md` §7)
 
-What needs a heap — `class` instances created with `.new()`, the collections of `bestie.lib.collections`, `str` concatenation — needs §3.4.
+What needs a heap — `class` instances created with `.new()`, the collections of `bestie.lib.collections`, building text (`+`, `"${x}"`, any `own str` that is not constant) — needs §3.4.
 
 ### 3.3 Panic Handler
 

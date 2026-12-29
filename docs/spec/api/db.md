@@ -52,7 +52,7 @@ bestie.api.db
 
 | Type | Kind | Why |
 | ---- | ---- | --- |
-| `DbValue` | `enum` | A column holds one of a closed set of types. Payload variants carry the value inline, and exhaustive `switch` forces every caller to handle every column type. |
+| `DbValue` | `enum` | A column holds one of a closed set of types. It owns nothing: text and blobs are views of the row's bytes. Exhaustive `switch` forces every caller to handle every column type. |
 | `DbConnection` | `class` | Owns a socket and server-side session state. Identity matters — two connections to the same database are different sessions. |
 | `DbTransaction` | `class` | Owns the in-progress transaction. Identity is essential: committing "a" transaction rather than *this* one would be a correctness bug. |
 | `DbCursor` | `class` | Streaming position over a result set. Mutable state by definition. |
@@ -72,15 +72,18 @@ Every resource here is an `own` value. `DbConnection`, `DbCursor` and `PreparedS
 enum DbValue {
     Integer(int64),
     Real(float64),
-    Text(str),
+    Text(str),                 // a view of the text
     Bool(bool),
-    Blob(own List<byte>)
+    Blob(slice<byte>)          // a view of the bytes, not a copy
 }
 ```
 
 A column value is **typed**. An earlier shape returned `Map<str, str>` — every column stringified — which loses the server's type information, forces every caller to re-parse, and cannot represent a blob at all.
 
-`Blob` carries an `own` payload, so a `DbValue` holding one is **move-only** (`core/memory.md` §4.3). The other four variants are freely copyable.
+A `DbValue` **owns nothing**, so it is freely copyable and is never freed. `Text` and `Blob` are views of bytes that live somewhere else: in the `Row` for a result, or in the caller's memory for a parameter. That makes `DbValue` itself a view (`core/types.md` §6), and the compiler checks two things:
+
+* A value read from a row cannot be used after the row is freed.
+* A `DbValue` cannot be stored in a `class` or a `List`. Take out what you need: a number is copied out as usual, `text.toStr()` makes an owned copy of text, and `bytes.toList()` one of a blob.
 
 ### 5.2 SQL `NULL` is absence
 
@@ -109,7 +112,7 @@ fun connect(url: str): own DbConnection ! DbError
 ```
 
 * `execute` returns a streaming cursor; `executeUpdate` returns the number of affected rows for statements that produce none.
-* `params` is a `slice<DbValue>` — a borrowed view over a caller-owned array, so binding parameters allocates nothing.
+* `params` is a `slice<DbValue>` — a borrowed view over a caller-owned array, so binding parameters allocates nothing. A blob parameter is a view as well: `DbValue.Blob(image[..])` sends the bytes from where they are.
 * A `DbConnection` is **not** thread-safe. Move it into the thread or fiber that uses it, or guard it with a `Lock`.
 
 ### 6.1 Parameters are bound, never interpolated
@@ -187,6 +190,19 @@ switch (v) {
     case DbValue.Integer(val n) => useAge(n)
     case DbValue.Text(val s)    => useAge(try s.toInt())
     case _                      => return DbError.TypeMismatch
+}
+```
+
+Reading a blob copies nothing. Copy it only if it has to outlive the row:
+
+```bestie
+try for (row in cur) {
+    defer row.freeDeep()
+    val v = try row.get("photo") ?: continue
+    if (v is DbValue.Blob(val bytes)) {
+        checksum.update(bytes)             // read in place
+        photos.add(bytes.toList())         // photos: List<own List<byte>> — an owned copy
+    }
 }
 ```
 
@@ -292,7 +308,7 @@ Rules:
 ## 11. Relationship to Other APIs
 
 * `bestie.api.network` — drivers connect over sockets from that package
-* `bestie.api.io` — a `Blob` streamed rather than materialized uses the stream protocols
+* `bestie.api.io` — a driver that sends or receives large blobs in pieces uses its `Reader` and `Writer`
 * ORMs and query builders — third-party packages build on this one; nothing here knows they exist
 
 Driver implementations for specific servers (PostgreSQL, SQLite, MySQL) are **separate packages**, not part of this API. This document defines the shape every driver presents.

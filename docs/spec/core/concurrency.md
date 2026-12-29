@@ -70,7 +70,7 @@ This is the whole core surface: **spawn, observe, join, signal**. Scheduling pol
 * A closed class
 * Not inheritable
 * Not a value class
-* Created **only via factory**
+* Created **only with `thread.new(...)`**
 
 ```bestie
 thread.new()      // ❌ forbidden
@@ -123,11 +123,11 @@ Thread safety comes from the **type**, not the binding. `val` makes a binding im
 Safe to copy into a thread — every copy is independent:
 
 * Primitive types (`int`, `float64`, `bool`, `char`, etc.)
-* `data class`, `value class`, `enum` — value semantics by definition
+* `data class`, `value class`, `enum` — value semantics by definition. One that owns something is moved instead of copied (`memory.md` §4.3, §4.4), and one that holds a view follows the view rules
 * `const` values
 
 ```bestie
-val cfg = Config.new(...)                        // Config is a data class ✅
+val cfg = Config.new(...)                        // Config is a data class with no own fields ✅
 thread.new([cfg]() => read(cfg))                 // ✅ copied
 ```
 

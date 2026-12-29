@@ -59,11 +59,11 @@ A `for` whose loop variable is declared `const` runs at compile time. The compil
 
 ```bestie
 @pure
-fun <T> writeJson(value: T, out: ptr<StringBuilder>) {
+fun <T> writeJson(value: ptr<const T>, out: ptr<StringBuilder>) {
     out.val.append("{")
     for (const f in reflect<T>().fields) {
         out.val.append("\"${f.name}\":")
-        writeJsonValue(value.[f], out)      // value.[f] — the field f, with its own static type
+        writeJsonValue(value.val.[f].address(), out)   // .[f] — the field f, with its own static type
         out.val.append(",")
     }
     out.val.append("}")
@@ -71,7 +71,7 @@ fun <T> writeJson(value: T, out: ptr<StringBuilder>) {
 ```
 
 * `value.[f]` reads the field that the constant `f` describes, with that field's static type. Because the loop is unrolled, `value.[f]` is an `int` in one copy and a `str` in the next. There is no boxing and no `any`.
-* `writeJson(user, …)` compiles to a sequence of direct field reads and appends — the code you would write by hand.
+* `writeJson(user.address(), …)` compiles to a sequence of direct field reads and appends — the code you would write by hand.
 * A single member can be named directly: `reflect<T>().field("email")` returns its `FieldInfo`, and a name that does not exist (or is not visible) is a compile-time error.
 * A `const` loop may iterate only over a compile-time array: `reflect<T>().fields`, `.methods`, `.annotations`, or a `const` array.
 * `when` (`lang.md` §25) works inside the body, so a copy can be erased per field: `when (f.optional) { … } else { … }`.
@@ -86,8 +86,8 @@ annotation Transient
 
 data class User {
     @Column(name = "user_id") id: int
-    email: str
-    @Transient session: str ?
+    own email: str
+    @Transient own session: str ?
 }
 ```
 
@@ -154,9 +154,10 @@ processor fun builder(target: Target<Builder>, out: ptr<Emitter>): void ! Proces
     }
     out.val.line("    fun build(): ${t.name} ! MissingField { … }")
     out.val.line("}")
-    out.val.line("fun ${t.name}.builder(): ${t.name}Builder { return ${t.name}Builder.new() }")
 }
 ```
+
+For a class `User` this emits `UserBuilder`, which the user creates with `UserBuilder.new()`.
 
 * `processor` is a contextual keyword before `fun`, like `export`.
 * `Target<A>` gives the annotated declaration (`target.type`, `target.function`, or `target.field`, depending on what the annotation may target) and the annotation's arguments (`target.annotation: A`).
@@ -189,8 +190,8 @@ An aggregate processor runs **once per module**, over the declarations in that m
 
 | May emit | May not |
 | -------- | ------- |
-| New top-level types, functions, constants | Members inside the annotated declaration |
-| Extension functions on the target (`fun User.builder()`) | Changes to any existing declaration's fields, signature, or body |
+| New top-level types, functions, constants | Members inside the annotated declaration, constructors included (`oop.md` §11.12) |
+| Extension functions on the target (`fun User.toCsv(): own str`) | Changes to any existing declaration's fields, signature, or body |
 | Types that implement protocols (`class UserCodec impl Serializer<User>`) | Declarations whose names collide with user code — a compile-time error |
 | Uses of other annotations | Further `processor` declarations |
 
@@ -242,7 +243,7 @@ The example web framework (`effective-bestie/examples/web.md`) uses both tiers. 
 
 ### 4.3 Library — Serialization
 
-`bestie.lib.format` derives `Serializer<T>` and `Parser<T>` with Tier 1 alone (`lib/format.md` §11.2). No source is generated, and `json.serialize(user)` compiles to direct field writes.
+`bestie.lib.format` derives `Serializer<T>` and `Parser<T>` with Tier 1 alone (`lib/format.md` §11.2). No source is generated, and `json.serialize(user.address())` compiles to direct field writes.
 
 ---
 

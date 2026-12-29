@@ -116,6 +116,7 @@ A small, fast, statistically strong generator (PCG family). The recommended defa
 
 ```bestie
 class Pcg32 {
+    public init(seed: Seed)
     fun nextBits32(): uint32
     fun nextBits64(): uint64
     fun copy(): Pcg32          // explicit stream fork
@@ -124,10 +125,10 @@ class Pcg32 {
 impl Rng for Pcg32
 ```
 
-Construction uses `.new(...)` with a non-`public` `init` (`core/oop.md` §11.8, §13.2):
+Construction is a plain `.new`. The argument's type, `Seed`, already says what it is, so the constructor needs no name of its own (`core/oop.md` §11.12):
 
 ```bestie
-val rng = Pcg32.fromSeed(Seed.new(0xCAFEBABE))
+val own rng = Pcg32.new(Seed.new(0xCAFEBABE))
 ```
 
 * Deterministic: same seed → same sequence
@@ -142,6 +143,7 @@ A larger-state generator for callers who want a longer period.
 
 ```bestie
 class Xoshiro256 {
+    public init(seed: Seed)
     fun nextBits32(): uint32
     fun nextBits64(): uint64
     fun copy(): Xoshiro256
@@ -151,7 +153,7 @@ impl Rng for Xoshiro256
 ```
 
 ```bestie
-val rng = Xoshiro256.fromSeed(Seed.new(42))
+val own rng = Xoshiro256.new(Seed.new(42))
 ```
 
 Same rules as `Pcg32`: deterministic, mutable, explicit forking.
@@ -168,13 +170,11 @@ Distributions are **value types** that interpret an `Rng`. They hold bounds only
 value class UniformInt {
     val low: int64    // inclusive
     val high: int64   // exclusive
+
+    public init(low: int64, high: int64)      // panics if low >= high
 }
-```
 
-```bestie
-fun UniformInt.new(low: int64, high: int64): UniformInt   // panics if low >= high
-
-fun sample(d: UniformInt, rng: Rng): int64
+fun sample(d: UniformInt, rng: ptr<Rng>): int64
 ```
 
 * Unbiased (rejection sampling internally; no modulo bias)
@@ -186,13 +186,11 @@ fun sample(d: UniformInt, rng: Rng): int64
 value class UniformFloat {
     val low: float64    // inclusive
     val high: float64   // exclusive
+
+    public init(low: float64, high: float64)
 }
-```
 
-```bestie
-fun UniformFloat.new(low: float64, high: float64): UniformFloat
-
-fun sample(d: UniformFloat, rng: Rng): float64
+fun sample(d: UniformFloat, rng: ptr<Rng>): float64
 ```
 
 * Produces values in `[low, high)`
@@ -205,16 +203,16 @@ fun sample(d: UniformFloat, rng: Rng): float64
 Free functions operating on any `Rng`. They are thin shapers over the protocol — no hidden generator is created.
 
 ```bestie
-fun nextInt(rng: Rng, low: int64, high: int64): int64       // [low, high)
-fun nextFloat(rng: Rng): float64                            // [0.0, 1.0)
-fun nextBool(rng: Rng): bool
-fun <T> shuffle(rng: Rng, items: List<T>): void              // in-place Fisher–Yates
-fun <T> choice(rng: Rng, items: List<T>): T ?                // absent if the list is empty
+fun nextInt(rng: ptr<Rng>, low: int64, high: int64): int64       // [low, high)
+fun nextFloat(rng: ptr<Rng>): float64                            // [0.0, 1.0)
+fun nextBool(rng: ptr<Rng>): bool
+fun <T> shuffle(rng: ptr<Rng>, items: slice<var T>): void              // in-place Fisher–Yates
+fun <T> choice(rng: ptr<Rng>, items: slice<T>): T ?                // absent if the list is empty
 ```
 
 Rules:
 
-* Every function takes the generator **explicitly** as its first argument
+* Every function takes the generator **explicitly** as its first argument, by address: `nextInt(rng.address(), 1, 7)`. Drawing a number changes the generator, and the call shows it. A generator is a `class`, so it cannot be copied by accident, which would repeat the same numbers
 * `shuffle` mutates the list in place and is allocation-free
 * `choice` returns a typed empty result rather than panicking on an empty list
 
@@ -245,7 +243,7 @@ import bestie.lib.random
 // Seed a deterministic PRNG from a one-time entropy draw.
 // entropy64 is fallible -- the OS source may be unavailable.
 val seed = Seed.new(try os.entropy64())
-val rng  = Pcg32.fromSeed(seed)
+val own rng = Pcg32.new(seed)
 ```
 
 The boundary is intentional:
@@ -262,7 +260,7 @@ The boundary is intentional:
 * The intended pattern is **one generator per thread**, each seeded explicitly (e.g. base seed + thread index) to preserve reproducibility.
 
 ```bestie
-val rng = Pcg32.fromSeed(Seed.new(baseSeed + threadIndex))
+val own rng = Pcg32.new(Seed.new(baseSeed + threadIndex))
 ```
 
 Distributions (`UniformInt`, `UniformFloat`) are immutable value types and are freely shareable; only the generator they are sampled against carries mutable state.

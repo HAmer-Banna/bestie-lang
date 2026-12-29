@@ -38,7 +38,8 @@ import bestie.api.io.printf
 fun main() {
     println("Hello, Bestie")
     print("Enter name: ")
-    val name = input()
+    val own name = input()               // the line that was typed: we own it
+    defer name.free()
     println("Hello ${name}")
     printf("age %d\n", 30)
 }
@@ -202,8 +203,8 @@ class TextReader {
     val own source: Reader
     val encoding: Encoding
 
-    fun readLine(): str ? ! ReadError    // absent at end of stream
-    fun readAll(): str ! ReadError
+    fun readLine(): str ? ! ReadError    // absent at end of stream; a view, see below
+    fun readAll(): own str ! ReadError
     fun close(): void                    // closes the wrapped stream
 }
 
@@ -219,6 +220,8 @@ class TextWriter {
 ```
 
 `readLine()` returns `str ? ! ReadError` — a line, a clean end of stream, or a read failure. All three are distinct outcomes, which is exactly the shape `core/types.md` §8.4 permits, so a line-oriented reader iterates with `try for` (`core/lang.md` §13).
+
+**A line is a view of the reader's buffer.** It is valid until the next read, so reading a file line by line allocates nothing per line, as an expert would write it in C. Reading again while an earlier line is still in use is a compile-time error (`core/types.md` §6). To keep a line, copy it: `lines.add(line.toStr())`. `readAll()` has to build the whole text, so it returns an `own str`.
 
 **Rules:**
 
@@ -263,7 +266,7 @@ Rules:
 I/O resources are not garbage collected, are never closed implicitly, and follow ordinary ownership rules (`core/memory.md` §7).
 
 ```bestie
-fun readConfig(path: Path): str ! IoError {
+fun readConfig(path: Path): own str ! IoError {
     val own file = try fs.open(path, OpenMode.Read)
     val own reader = TextReader.new(move file, Encoding.Utf8)
     defer reader.close()

@@ -68,7 +68,7 @@ import bestie.api.fs
 
 | Type | Kind | Reasoning |
 | ---- | ---- | --------- |
-| `Path` | `value class` | An immutable path value; inlined; no identity; freely copyable |
+| `Path` | `value class` | A view of text that names a file (§5.1); inlined; no identity; freely copyable |
 | `Metadata` | `data class` | A snapshot of file attributes; structural equality is meaningful; immutable |
 | `Permissions` | `value class` | A small bitset of mode flags; inlined; no identity |
 | `FileType` | `enum` | Closed set of variants (file, dir, symlink, other) |
@@ -87,7 +87,7 @@ They are immutable snapshots — pure data with no live OS resource. `Path` and 
 are small and inlined; `Metadata` has structural equality (two stats with the same fields are
 equal). None owns a heap resource.
 
-**Field ownership:** `Path` owns its internal string by value. `File` and `DirIterator` own
+**Field ownership:** `Path` owns nothing; it views text that someone else holds. `File` and `DirIterator` own
 their OS handle and are the only types here that require `own` at use sites. No field carries a
 `ref` qualifier.
 
@@ -99,23 +99,34 @@ their OS handle and are the only types here that require `own` at use sites. No 
 
 ```bestie
 value class Path {
-    val raw: str   // platform-native textual form
+    val raw: str   // platform-native textual form — a view
 }
 ```
 
 Paths are **values**, compared and combined explicitly — never mutated in place.
+
+**A `Path` is a view**, because it holds a `str` (`core/types.md` §6). Passing one around costs two words, and taking a part of one allocates nothing. Text that is built or read from the system comes back as an `own str`, and `Path.new` views it:
+
+```bestie
+val own file = join(Path.new("/var/log"), "app.log")
+defer file.free()
+
+val own f = try open(Path.new(file), OpenMode.Read)
+```
+
+To keep a path in a `class`, keep its text: `own path: str`.
 
 Construction is `Path.new`; the query functions are free functions and pure:
 
 ```bestie
 Path.new(text: str): Path                  // an ordinary init, core/oop.md §13.2
 
-fun join(base: Path, child: str): Path
-fun parent(p: Path): Path ?               // absent if p has no parent
-fun fileName(p: Path): str ?               // absent for the root path
+fun join(base: Path, child: str): own str  // new text
+fun parent(p: Path): Path ?                // a view; absent if p has no parent
+fun fileName(p: Path): str ?               // a view; absent for the root path
 fun extension(p: Path): str ?
 fun isAbsolute(p: Path): bool
-fun normalize(p: Path): Path               // lexical only — no disk access
+fun normalize(p: Path): own str            // lexical only — no disk access
 ```
 
 Rules:
@@ -172,7 +183,7 @@ import bestie.api.io.TextReader
 import bestie.api.io.Encoding
 import bestie.api.io.copy
 
-fun readConfig(p: Path): str ! (FsError | ReadError) {
+fun readConfig(p: Path): own str ! (FsError | ReadError) {
     val own f = try open(p, OpenMode.Read)
     val own text = TextReader.new(move f, Encoding.Utf8)
     defer text.close()                    // closes the wrapped file too
@@ -313,6 +324,7 @@ Rules:
 * `next()` returns absent at end of directory and `! FsError` on a read failure — the two outcomes are genuinely different and both must be expressible. `T ? ! E` is legal (`core/types.md` §8.4); iterate with `try for` (`core/lang.md` §13).
 * Iteration order is **not** guaranteed across platforms
 * Entries are returned as `Path`; call `stat` if metadata is needed
+* An entry is a view of the iterator's buffer, valid until the next step. To keep it, copy the text: `entry.raw.toStr()`
 
 ---
 
@@ -322,7 +334,7 @@ Rules:
 fun rename(from: Path, to: Path): void ! FsError       // atomic when same volume
 fun copyFile(from: Path, to: Path): void ! FsError     // contents + permissions
 fun symlink(target: Path, link: Path): void ! FsError
-fun readLink(link: Path): Path ! FsError
+fun readLink(link: Path): own str ! FsError
 ```
 
 Rules:

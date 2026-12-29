@@ -49,7 +49,9 @@ fun <C impl Iterable<T>, T, P impl fn(T) -> bool> filter(xs: C, p: P): List<T>
 fun <C impl Iterable<T>, T, R, F impl fn(R, T) -> R> fold(xs: C, initial: R, op: F): R
 ```
 
-`map` and `filter` return an array-backed `List<R>` — a new, owned collection the caller must discharge. They are monomorphized per collection type **and per callable**, so the lambda is a direct call inlined into the loop: `map(xs, x => x * 2)` compiles to the loop a C programmer would write. Lambda parameter types come from the signature (`core/fp.md` §7.2).
+The source is passed as a slice, `map(xs[..], f)`, or by address when it is not contiguous, `map(ids.address(), f)`. A collection is a `class` and has no copy (`utils.md` §2.3).
+
+`map` and `filter` return an array-backed `List<R>` — a new, owned collection the caller must discharge. They are monomorphized per collection type **and per callable**, so the lambda is a direct call inlined into the loop: `map(xs[..], x => x * 2)` compiles to the loop a C programmer would write. Lambda parameter types come from the signature (`core/fp.md` §7.2).
 
 ### map
 
@@ -57,7 +59,7 @@ Transforms each element of a collection into a new value.
 
 ```bestie
 val xs = List<int>.new(1, 2, 3);
-val ys = map(xs, x => x * 2)
+val own ys = map(xs[..], x => x * 2)
 ```
 
 * `xs` is not modified
@@ -72,7 +74,7 @@ Selects elements that satisfy a predicate.
 
 ```bestie
 val xs = List<int>.new(1, 2, 3, 4);
-val ys = filter(xs, x => x % 2 == 0)
+val own ys = filter(xs[..], x => x % 2 == 0)
 ```
 
 ---
@@ -82,7 +84,7 @@ val ys = filter(xs, x => x % 2 == 0)
 Reduces a collection into a single value.
 
 ```bestie
-val sum = fold(xs, 0, (acc, x) => acc + x)
+val sum = fold(xs[..], 0, (acc, x) => acc + x)
 ```
 
 * The initial value is mandatory
@@ -96,7 +98,7 @@ Lambdas are anonymous functions. Their parameter types are written, or taken fro
 
 ```bestie
 (x: int, y: int) => x + y
-map(xs, x => x + 1)
+map(xs[..], x => x + 1)
 ```
 
 Rules:
@@ -130,7 +132,7 @@ fun add(a: int, b: int): int = a + b
 
 val ten = 10
 val add10 = [ten](b: int) => add(ten, b)      // no expected shape here, so b is typed
-val ys = map(xs, [ten](b) => add(ten, b))      // passed to map: b's type comes from map
+val own ys = map(xs[..], [ten](b) => add(ten, b))      // passed to map: b's type comes from map
 ```
 
 * The capture list states what is carried, at the site where it happens
@@ -200,7 +202,7 @@ class EventBus {
     }
 }
 
-val own log = try File.open(path)
+val own log = try open(path, OpenMode.Append)
 bus.subscribe(Closure<fn(Event) -> void>.new([move log](e) => log.writeLine(e.name)))
 bus.subscribe(Closure<fn(Event) -> void>.new(e => metrics.count(e.kind)))
 ```
@@ -336,7 +338,7 @@ This restriction:
 * Prevents hidden allocations — each step would build a whole list
 * Keeps data structures minimal
 
-To chain, start from `xs.asSequence()`. The steps then build nothing, and `toList()` shows where the result is allocated. For a single step, `map(xs, f)` is shorter.
+To chain, start from `xs.asSequence()`. The steps then build nothing, and `toList()` shows where the result is allocated. For a single step, `map(xs[..], f)` is shorter.
 
 ---
 
@@ -345,7 +347,7 @@ To chain, start from `xs.asSequence()`. The steps then build nothing, and `toLis
 Functional error handling is expressed via explicit types, not exceptions.
 
 ```bestie
-val results = map(xs, (x: int) => safeDivide(10, x))
+val own results = map(xs[..], (x: int) => safeDivide(10, x))
 ```
 
 Propagation rules are defined by the involved types (`T ?`, `T ! E`), not by the functional system.

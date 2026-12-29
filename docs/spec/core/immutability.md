@@ -46,7 +46,7 @@ There is no fourth mechanism, and there is no per-binding freeze annotation.
 
 A type that has **no** mutation API — `str`, `int`, `tuple`, `range<T>`, `data class`, `enum` — is already immutable, and `immutable` on it is a no-op. A type that **has** one — `List`, `Set`, `Map`, `array<T>`, `class` — loses it: every mutating method and every `x[i] = v` becomes a compile-time error.
 
-That single rule replaces a table of special cases. In particular it explains why `str` needs no modifier: `str` has no mutation API at all. `s + " world"` is a **constructor**, exactly like `a + b` on `int` — not a mutation being redirected. There is nothing to remove, so there is nothing to say.
+That single rule replaces a table of special cases. In particular it explains why `str` needs no modifier: `str` has no mutation API at all. `s + " world"` **builds new text** and returns it as an `own str`, as `a + b` on `int` yields a new number — not a mutation being redirected. There is nothing to remove, so there is nothing to say.
 
 **`immutable` is freeze, never persist.** It never turns a mutating call into one that returns a new value:
 
@@ -92,7 +92,7 @@ These types have **no mutation API**. All operations produce new values. `val` i
 
 ### 3.2 `str`
 
-* All operations (`+`, and the `bestie.lib.strings` extensions) return a **new `str`**
+* No operation changes text. Those that only select part of it (`trim`, `substring`) return a `str`, a view; those that build new text (`+`, `replace`) return an `own str` (`types.md` §3)
 * `val s: str` — `s` cannot be rebound, and the string value cannot be changed
 * `immutable` does not apply — there is no mutation API to remove
 
@@ -114,7 +114,7 @@ Value type with no mutation methods. `val r = 0..10` is fully immutable.
 ```bestie
 data class User {
     id: int
-    name: str
+    own name: str
 }
 
 val u = User.new(id: 1, name: "alice")
@@ -187,7 +187,7 @@ Deep immutability is a property of the **type**:
 ```bestie
 immutable class Config {
     port: int
-    host: str
+    own host: str
 }
 
 val cfg = Config.new(port: 8080, host: "localhost")
@@ -262,7 +262,7 @@ frozen.add(3)                        // ❌ 'add' is not available
 | Type | Kind | Mutation API? | `val` enough? | `immutable` applies? | `const` valid? |
 | ---- | ---- | ------------- | ------------- | -------------------- | -------------- |
 | `int`, `uint*`, `float*`, `bool`, `char`, `byte` | primitive | ❌ none | ✅ | no-op | ✅ |
-| `str` | value type | ❌ none | ✅ | no-op | ✅ |
+| `str` · `own str` | value type: a view · an owner | ❌ none | ✅ | no-op | ✅ |
 | `tuple` | value type | ❌ none | ✅ | no-op | ✅ |
 | `range<T>` | value type | ❌ none | ✅ | no-op | ✅ |
 | `data class` | data class | ❌ none | ✅ | no-op | ❌ |

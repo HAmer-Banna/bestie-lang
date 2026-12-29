@@ -79,12 +79,20 @@ val f = Fiber.new(() => compute())
 | `isCompleted(): bool` | Checks if execution finished                   |
 | `cancel()`            | Cancels execution (explicit handling required) |
 | `id(): int`           | Returns internal fiber identifier              |
-| `Fiber.sleep(d: Duration)` | Parks the current fiber for at least `d`; other fibers run meanwhile |
+
+Two functions of this package act on the **current** fiber. They need no `Fiber` value, so they are plain functions (`core/oop.md` §13.2):
+
+```bestie
+fun sleep(d: Duration): void      // parks the current fiber for at least d; other fibers run meanwhile
+fun yieldNow(): void              // lets the other fibers run, then continues
+```
+
+Outside a fiber, `sleep` blocks the thread and `yieldNow` gives up the rest of its time slice.
 
 **Yield points** — a `Fiber` yields at:
 
 * `await()` calls on other fibers
-* Explicit `Fiber.yield()` and `Fiber.sleep(d)`
+* Explicit `yieldNow()` and `sleep(d)`
 * Blocking I/O calls, when the call site cooperates (see below)
 
 **The I/O parking contract.** A fiber can only be parked on a blocking call if the code performing that call tells the scheduler. This package therefore publishes a hook:
@@ -143,7 +151,7 @@ Fibers share the `threadlocal` copy of the OS thread they run on. See `core/conc
 
 ```bestie
 val ch = Channel<int>.new(16)          // capacity 16
-val sync = Channel<str>.new(0)         // rendezvous: send waits for receive
+val sync = Channel<own str>.new(0)         // rendezvous: send waits for receive
 ```
 
 | Method | Description |
@@ -276,14 +284,14 @@ class CancellationToken {
 
 Rules:
 
-* Explicit propagation — pass the token as a parameter
+* Explicit propagation — pass the token as a parameter, by address
 * Cooperative only — the body must poll `cancelled()`
 * No forced termination
 * No async exceptions
 
 ```bestie
-fun worker(token: CancellationToken): void {
-    while (not token.cancelled()) {
+fun worker(token: ptr<CancellationToken>): void {
+    while (not token.val.cancelled()) {
         doWork()
     }
 }

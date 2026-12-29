@@ -34,15 +34,16 @@ It is a `class` (not `value class` or `data class`) because:
 * Conversion to `str` is explicit
 
 ```bestie
-var sb = StringBuilder.new()
+val own sb = StringBuilder.new()
+defer sb.free()
 sb.append("Hello")
 sb.append(" ")
 sb.append("World")
 
-val s = sb.toStr()
+val own s = sb.toStr()
 ```
 
-`toStr()` (not `toString()`) is used deliberately — it matches the universal `toStr()` conversion convention used by every core type (`core/types.md` §2.1). There is exactly one spelling for "produce a `str`."
+`toStr()` (not `toString()`) is used deliberately — it matches the universal `toStr()` conversion convention used by every core type (`core/types.md` §2.1). There is exactly one spelling for "produce text that I own", and it returns an `own str`.
 
 ### Relationship to `bestie.lib.strings`
 
@@ -53,7 +54,7 @@ val s = sb.toStr()
 | Mutable, allocation-efficient **construction** (append in a loop) | `StringBuilder` (this section) |
 | Immutable **queries / transforms** on an existing `str` (parse, substring, split, trim, case, search) | `bestie.lib.strings` |
 
-`StringBuilder` operates on a mutable buffer and exposes `append` / `toStr`; `bestie.lib.strings` operates on immutable `str` values and returns new `str`s. They share no method names and never compete for the same operation — build with `StringBuilder`, then query/transform the resulting `str` with `bestie.lib.strings`.
+`StringBuilder` operates on a mutable buffer and exposes `append` / `toStr`; `bestie.lib.strings` operates on immutable `str` values and returns views of them or, where new text is built, an `own str`. They share no method names and never compete for the same operation — build with `StringBuilder`, then query/transform the resulting `str` with `bestie.lib.strings`.
 
 ---
 
@@ -115,7 +116,17 @@ fun <C impl Iterable<int>> sum(xs: C): int {
 
 This is looser *and* more capable than a concrete parameter: it accepts every list variation plus `array<int>`, `slice<int>`, `Set<int>`, and `range<int>`. It is fully monomorphized, so each instantiation compiles to the same code a hand-written loop would.
 
-Name a concrete type only where the cost is part of the contract — `fun binarySearch(xs: List<int>, target: int): int ?` says array-backed because O(log n) depends on it.
+**Passing a collection.** `xs: C` is a copy, and a collection is a `class`, which has no copy (`core/memory.md` §6.1). Pass a view of it, or point at it:
+
+```bestie
+sum(nums[..])          // an array or an array-backed List<int>, as a slice
+sum(ids.address())     // any other collection, such as a Set<int>
+sum(0..10)             // a range is a value
+```
+
+`ptr<C>` and `ptr<const C>` implement `Iterable<T>` whenever `C` does, so the second line needs no overload. The loop reads the collection in place, and nothing is copied in any of the three.
+
+Name a concrete type only where the cost is part of the contract — `fun binarySearch(xs: slice<int>, target: int): int ?` says contiguous because O(log n) depends on it.
 
 ---
 
@@ -129,7 +140,7 @@ It is the foundational protocol behind `==` semantics in Bestie.
 
 ```bestie
 protocol Equable<T> {
-  fun equal(other: T): bool
+  fun equal(other: ptr<const T>): bool
 }
 ```
 
@@ -137,7 +148,7 @@ protocol Equable<T> {
 
 * `equal` must be **reflexive**, **symmetric**, and **transitive**
 * Equality is **value-based**, not identity-based
-* The method must not mutate either operand
+* The method must not mutate either operand. The other one arrives as a `ptr<const T>`, so a `class` can be compared as well as a value: comparing never copies and never takes ownership (`core/memory.md` §6.3)
 * Resolution is static and compile-time driven
 
 ### Interaction with `==`
@@ -145,7 +156,7 @@ protocol Equable<T> {
 If a type uses `impl Equable`, the `==` operator is lowered to:
 
 ```bestie
-lhs.equal(rhs)
+lhs.equal(rhs.address())     // the compiler takes the address, also of a temporary
 ```
 
 If `Equable` is not implemented, core supplies the default: structural comparison for value types, identity comparison for reference types. The full per-kind table is in `core/lang.md` §15.4 — equality is core semantics, so this protocol overrides a defined default rather than filling a gap.
@@ -162,7 +173,7 @@ No dynamic dispatch is introduced.
 
 ```bestie
 protocol Comparable<T> {
-  fun compareTo(other: T): int
+  fun compareTo(other: ptr<const T>): int
 }
 ```
 
@@ -285,15 +296,15 @@ Summarized here for convenience:
 ### 6.4 Example
 
 ```bestie
-class Vec2 impl Addable<Vec2> {
+value class Vec2 impl Addable<Vec2> {
     var x: float64
     var y: float64
-    fun add(other: Vec2): Vec2 = Vec2(x + other.x, y + other.y)
+    fun add(other: Vec2): Vec2 = Vec2.new(x: x + other.x, y: y + other.y)
     fun addAssign(other: Vec2) { x += other.x; y += other.y }
 }
 
-val a = Vec2(1.0, 2.0)
-val b = Vec2(3.0, 4.0)
+val a = Vec2.new(x: 1.0, y: 2.0)
+val b = Vec2.new(x: 3.0, y: 4.0)
 val c = a + b    // compile-time lowered to a.add(b)
 ```
 
@@ -303,6 +314,7 @@ val c = a + b    // compile-time lowered to a.add(b)
 
 * Operator protocols are **opt-in** — no type is forced to implement them
 * All dispatch is **static** — fully resolved at compile time
+* **Arithmetic is for values.** `add` and the others take their operand by copy and return a new value, so a `class` cannot implement them for itself: `a + b` would have to allocate an object that nobody asked for. A `class` such as `BigInt` offers named methods instead (`math.md` §4b.2). `Equable` and `Comparable` only look at their operands, and work for a `class`
 * Implementing an assign variant (`addAssign`) requires the type to be mutable
 * `Self` in `Negatable` refers to the implementing type
 * Mixed-type operators (e.g. `Vec2 + float64`) are supported by parameterizing `T` differently: `impl Addable<float64>`
@@ -316,8 +328,8 @@ Bestie distinguishes three separate operations. Conflating them is the source of
 | Operation | Meaning |
 | --------- | ------- |
 | `val b = a` (binding) | Governed by the **type**: a **copy** for value types; for owning/reference types an explicit `move` or borrow is required (bare binding of an owning value is a compile error). **Never a hidden deep copy or implicit move.** |
-| `copy(a)` | An explicit **shallow** independent duplicate |
-| `deepCopy(a)` | An explicit **deep** duplicate of the entire owned subgraph |
+| `a.copy()` | An explicit **shallow** independent duplicate |
+| `a.deepCopy()` | An explicit **deep** duplicate of the entire owned subgraph |
 
 ### 7.1 Protocols
 
@@ -331,22 +343,38 @@ protocol DeepCopyable<T> {
 }
 ```
 
-Free functions dispatch to these protocols (or to a compiler-derived default):
+**They are methods, and only methods.** A method works on the object itself: `a.deepCopy()` reads `a` and leaves it where it is (`core/memory.md` §6.5). A free function `deepCopy(a)` could not do that. Its parameter would be a copy, so it would need a copy of `a` before it could make one.
+
+* The result is a new value. When the type owns something, the caller owns the result and must discharge it: `val own b = a.deepCopy()`.
+* Through a pointer, write `p.val.deepCopy()`.
+* Generic code reads its argument through a pointer, like any generic code that only reads:
 
 ```bestie
-fun <T impl Copyable> copy(value: T): T
-fun <T impl DeepCopyable> deepCopy(value: T): T
+fun <T impl DeepCopyable<T>> duplicate(value: ptr<const T>): T = value.val.deepCopy()
 ```
 
-**There is no separate `Cloneable` protocol, and there are no marker protocols in Bestie.** `Copyable` / `DeepCopyable` *are* Bestie's "clone" mechanism, and they are **method-bearing** contracts (`copy()` / `deepCopy()`) — not Java-style empty markers that rely on a magic `Object.clone()`. A type opts in by satisfying a real method (explicitly or by compiler derivation, §8.2); capability is expressed by the method that performs the work, never by a contentless tag. This keeps duplication explicit, statically resolved, and free of reflective or runtime cloning machinery.
+**There is no separate `Cloneable` protocol, and there are no marker protocols in Bestie.** `Copyable` / `DeepCopyable` *are* Bestie's "clone" mechanism, and they are **method-bearing** contracts (`copy()` / `deepCopy()`) — not Java-style empty markers that rely on a magic `Object.clone()`. A type opts in by satisfying a real method (explicitly or by compiler derivation, §7.2); capability is expressed by the method that performs the work, never by a contentless tag. This keeps duplication explicit, statically resolved, and free of reflective or runtime cloning machinery.
 
 ### 7.2 Compiler Derivation
 
 Like `Equable`, copy behavior is **compiler-derivable**, with no runtime reflection:
 
-* **Value types** (`primitives`, `value class`, `data class`, `tuple`, `enum`) are trivially `Copyable` — a structural copy. For these, `copy` and `deepCopy` are identical because there is no owned subgraph.
-* A **`class` with no `own` fields** auto-derives `Copyable`: a new heap object with fields copied shallowly. Any `ref` or `ptr<T>` fields are copied as-is (the duplicate **aliases** the same borrowed/raw targets).
-* `DeepCopyable` auto-derives only when **every `own` field is itself `DeepCopyable`** — each owned field is recursively duplicated into a fresh allocation, producing a fully independent owning graph.
+* **Value types** (`primitives`, `value class`, `data class`, `tuple`, `enum`) are trivially `Copyable` — a structural copy. For these, `copy` and `deepCopy` are identical because there is no owned subgraph. The exception is a `data class` with `own` fields or an `enum` with an `own` payload (`core/memory.md` §4.3, §4.4): it owns something, so it is only `DeepCopyable`, and `copy()` on it is an error (§7.3).
+* A closed **`class` with no `own` fields** auto-derives `Copyable`: a new heap object with fields copied shallowly. Any `ref` or `ptr<T>` fields are copied as-is (the duplicate **aliases** the same borrowed/raw targets).
+* `DeepCopyable` auto-derives for a closed `class` only when **every `own` field is itself `DeepCopyable`** — each owned field is recursively duplicated into a fresh allocation, producing a fully independent owning graph.
+* **An `open` or `abstract class` derives neither.** The object may be a subclass with more fields, and a derived copy would silently leave them out. Declare the method in the base, and let each subclass make the whole copy:
+
+```bestie
+abstract class Shape {
+    abstract fun deepCopy(): own Shape
+}
+
+class Circle ext Shape {
+    radius: float64
+    override fun deepCopy(): own Shape = Circle.new(radius: this.radius)
+}
+```
+
 * A type may **`impl` either protocol manually** to override the default (e.g. to copy a cache lazily, or to deep-copy across a `ptr` boundary it knows the size of).
 
 ### 7.3 Shallow Copy and Ownership
@@ -361,20 +389,20 @@ class Cache {            // owns a buffer
     val own data: Buffer
 }
 
-val c2 = copy(c)         // ❌ compile error: Cache has an own field — use deepCopy
-val c3 = deepCopy(c)     // ✅ new Cache owning a fresh copy of data
+val own c2 = c.copy()        // ❌ compile error: Cache has an own field — use deepCopy
+val own c3 = c.deepCopy()    // ✅ new Cache owning a fresh copy of data
 ```
 
 ### 7.4 Raw Pointers Are Never Followed
 
-Copying a `ptr<T>` duplicates the **address**, not the pointee — for both `copy` and `deepCopy`. A raw pointer carries no ownership or size information, so it is outside the managed graph by design:
+Copying a `ptr<T>` duplicates the **address**, not the pointee. A raw pointer carries no ownership, so it is outside the managed graph by design. This holds for a pointer on its own and for a pointer field inside an object that is copied, with `copy` and `deepCopy` alike:
 
 ```bestie
-val p2 = copy(p)        // same address as p (aliasing)
-val p3 = deepCopy(p)    // also the same address — deepCopy does not chase raw pointers
+val q = p                        // the same address (aliasing)
+val own u = p.val.deepCopy()     // the object p points at, duplicated because you asked for it
 ```
 
-To duplicate what a `ptr<T>` points at, the programmer must do it explicitly (they alone know the size and lifetime).
+When a pointer field points at raw memory of a size that only the programmer knows, implement `DeepCopyable` by hand.
 
 ### 7.5 Containers
 
@@ -385,15 +413,17 @@ To duplicate what a `ptr<T>` points at, the programmer must do it explicitly (th
 | `List<ref T>` | new container, **same handles** (aliased; list does not own) | identical (handles aren't owned) |
 | `List<ptr<T>>` | new container, **same addresses** (aliased) | identical (raw pointers not followed) |
 
-This is consistent with §8.3–8.4: ownership is duplicated only by `deepCopy`, never silently.
+This is consistent with §7.3–7.4: ownership is duplicated only by `deepCopy`, never silently.
 
 ### 7.6 Immutable Values
 
-For an immutable value type such as `str`, `val b = a`, `copy(a)`, and `deepCopy(a)` are **observably identical** — each yields an independent value, and whether the backing storage is shared is an invisible implementation detail (safe precisely because the value cannot mutate). The copy/deep-copy distinction only becomes observable for **mutable** or **owning** types.
+For an immutable value type that owns nothing, such as `int` or a `data class` of numbers, `val b = a`, `a.copy()`, and `a.deepCopy()` are **observably identical**. The distinction becomes observable for **mutable** or **owning** types.
+
+**Text.** `val b = a` on a `str` copies the view, two words. `a.deepCopy()` on an `own str`, or on a `data class` that holds one, copies the text; constant text is not copied, because it is never freed (`core/types.md` §3). For a single text, `a.toStr()` is the usual spelling.
 
 ### 7.7 Copy Operates on Fields, Never Accessors
 
-`copy()` and `deepCopy()` duplicate **stored fields directly**. They never invoke user methods — no `get()`, no resolver, no lazy-initialization trigger. This guarantees:
+The derived `copy()` and `deepCopy()` duplicate **stored fields directly**. The only method they call is the `deepCopy()` of an `own` field or element — no `get()`, no resolver, no lazy-initialization trigger. This guarantees:
 
 * **Laziness is preserved.** Copying an object that has not yet computed a cached or lazily-initialized field copies the *uncomputed* state; it does not force materialization.
 * **No surprise side effects.** Duplication cannot run arbitrary user code through accessor methods.
@@ -417,6 +447,6 @@ The utility package provides:
 * Ordering contracts (`Comparable`)
 * Hash-based identity (`Hashable`)
 * Operator overloading (`Addable`, `Subtractable`, `Multipliable`, `Divisible`, `Modulable`, `Negatable`, `Indexable`, `IndexAssignable`)
-* Explicit duplication (`Copyable` / `copy`, `DeepCopyable` / `deepCopy`)
+* Explicit duplication (`Copyable` with `x.copy()`, `DeepCopyable` with `x.deepCopy()`)
 
 These utilities establish the rhythm of Bestie’s library: **explicit, orthogonal, and compiler-verifiable**.

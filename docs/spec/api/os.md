@@ -88,14 +88,14 @@ class SpawnOptions {
     var stdin:  Stdio
     var stdout: Stdio
     var stderr: Stdio
-    var workingDir: Path ?          // absent means inherit
-    val own env: Map<str, str> ?    // absent means inherit the parent's environment
+    val own workingDir: str ?       // absent means inherit
+    val own env: Map<own str, own str> ?    // absent means inherit the parent's environment
     val own pass: List<HandleToken> ?   // extra handles this child inherits; absent means none
 }
 
 value class HandleToken {
     raw: uint64                     // the handle's value; identical in parent and child
-    fun toStr(): str
+    fun toStr(): own str
 }
 
 fun parseHandleToken(text: str): HandleToken ! OsError
@@ -151,7 +151,7 @@ A process that was killed did not "exit with 137". Collapsing both outcomes into
 import bestie.api.io.TextReader
 import bestie.api.io.Encoding
 
-fun gitRevision(): str ! (OsError | ReadError) {
+fun gitRevision(): own str ! (OsError | ReadError) {
     val own opts = SpawnOptions.new(
         stdin:  Stdio.Null,
         stdout: Stdio.Pipe,
@@ -171,9 +171,12 @@ fun gitRevision(): str ! (OsError | ReadError) {
     val own text = TextReader.new(move out, Encoding.Utf8)
     defer text.close()
 
-    val rev = try text.readAll()
+    val own rev = try text.readAll()
 
-    if (try proc.wait() is ExitStatus.Exited(0)) { return rev }
+    val status = proc.wait() catch |e| { rev.free(); return e }
+    if (status is ExitStatus.Exited(0)) { return move rev }
+
+    rev.free()                          // the compiler insists: rev is still ours here
     return OsError.ChildFailed
 }
 ```
@@ -207,10 +210,10 @@ Rules:
 fun getEnv(key: str): own str ?
 fun setEnv(key: str, value: str): void ! OsError
 fun removeEnv(key: str): void ! OsError
-fun envVars(): own Map<str, str> ! OsError
+fun envVars(): own Map<own str, own str> ! OsError
 
-fun currentDir(): own Path ! OsError
-fun setCurrentDir(dir: ptr<const Path>): void ! OsError
+fun currentDir(): own str ! OsError               // view it as a path with Path.new
+fun setCurrentDir(dir: Path): void ! OsError
 ```
 
 There is no ambient environment object. `envVars()` returns a **snapshot** — a copy taken at the call, not a live view, because the environment can change underneath a live view and a snapshot is what callers actually reason about.
@@ -345,8 +348,8 @@ None of this changes core `thread` semantics — ownership, the spawn-boundary r
 
 ```bestie
 data class PlatformInfo {
-    osVersion:   str          // e.g. "6.8.0-generic", "14.4"
-    hostname:    str
+    own osVersion: str        // e.g. "6.8.0-generic", "14.4"
+    own hostname:  str
     cpuCount:    int
     pageSize:    int
     totalMemory: uint64

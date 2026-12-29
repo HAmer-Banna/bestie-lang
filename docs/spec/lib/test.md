@@ -27,7 +27,7 @@ fun parsesPort() {
 @Test("rejects a blank email")
 fun rejectsBlankEmail(): void ! TestFailure {
     val own repo    = FakeUserRepository.new()
-    val own service = UserService.new(repo: repo)
+    val own service = UserService.new(repo: repo.address())
 
     expectErr(service.create(""), UserError.InvalidEmail)
 }
@@ -70,17 +70,17 @@ Doubles are hand-written implementations of a protocol. There is no auto-mocking
 
 ```bestie
 class FakeUserRepository impl UserRepository {
-    var own users: List<User> = List<User>.new()
+    val own users: List<own User> = List<own User>.new()
 
-    fun find(id: int): User ? {
+    fun find(id: int): own User ? {
         for (u in users) {
-            if (u.id == id) { return u }
+            if (u.id == id) { return u.deepCopy() }    // the caller owns what it gets
         }
         return
     }
 
-    fun insert(u: User) {
-        users.add(u)
+    fun insert(own u: User) {
+        users.add(move u)
     }
 }
 ```

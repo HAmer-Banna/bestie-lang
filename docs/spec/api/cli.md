@@ -64,7 +64,7 @@ val verbose = ArgSpec.new(
 )
 ```
 
-A module-level `val` requires an immutable type (`core/lang.md` §4.2), and `data class` satisfies that with no further ceremony.
+A module-level `val` requires an immutable type (`core/lang.md` §4.2), and `data class` satisfies that with no further ceremony. Its text is constant, so declaring it allocates nothing. Both types own their text, so they are moved and not copied (`core/memory.md` §4.4); pass them as `ptr<const ArgSpec>` and `ptr<const Command>`.
 
 ---
 
@@ -84,11 +84,11 @@ enum ArgKind {
 
 ```bestie
 data class ArgSpec {
-    name:     str
+    own name: str
     short:    char ?          // absent when there is no single-letter form
     kind:     ArgKind
     required: bool
-    help:     str
+    own help: str
 }
 ```
 
@@ -98,22 +98,22 @@ data class ArgSpec {
 
 ```bestie
 data class Command {
-    name:        str
-    help:        str
-    args:        List<ArgSpec>.immutable
-    subcommands: List<Command>.immutable
+    own name:        str
+    own help:        str
+    own args:        List<own ArgSpec>.immutable
+    own subcommands: List<own Command>.immutable
 }
 ```
 
 Both collection fields use the `immutable` variation, which `data class` requires and which `freeze()` produces from a list you build:
 
 ```bestie
-fun buildSpec(): Command {
-    val own args = List<ArgSpec>.new()
-    args.add(verbose)
-    args.add(OUTPUT)
+fun buildSpec(): own Command {
+    val own args = List<own ArgSpec>.new()
+    args.add(verbose.deepCopy())        // constant text is not copied (lib/utils.md §7.6)
+    args.add(output.deepCopy())
 
-    val own subs = List<Command>.new()
+    val own subs = List<own Command>.new()
 
     return Command.new(
         name: "fmt",
@@ -134,7 +134,7 @@ A command with an empty `subcommands` list is a leaf. Subcommand nesting is arbi
 fun parse(argv: slice<str>, spec: ptr<const Command>): own ParsedArgs ! CliError
 ```
 
-`argv` is a `slice<str>` — a borrowed view over the array `main` receives (`core/lang.md` §11.1), so parsing copies nothing. `spec` is a pointer because `Command` is a `data class` that may be large and is never mutated.
+`argv` is a `slice<str>` — a borrowed view over the array `main` receives (`core/lang.md` §11.1), so parsing copies nothing. `spec` is a pointer because `Command` owns its parts, and parsing only reads them.
 
 Rules:
 
@@ -163,7 +163,7 @@ class ParsedArgs {
 Accessors are **typed at the point of retrieval**, so a caller never re-parses a string the parser already validated:
 
 * `flag` is total — an absent flag is `false`, which is what a flag's absence means.
-* `option` returns `str ?` — absent when not supplied.
+* `option` returns `str ?` — absent when not supplied. The text is a view of what `ParsedArgs` holds.
 * `optionInt` returns `int ? ! CliError` — the value, absent if the option was not supplied, or `CliError.InvalidValue` if it was supplied and is not an integer. Three outcomes, three-outcome type (`core/types.md` §8.4).
 * Asking for a name the specification does not declare is a **programming error**, so it panics rather than returning absent. A typo in an argument name is a bug in your program, not a runtime condition to handle.
 
@@ -174,7 +174,8 @@ import bestie.api.io.println
 import bestie.api.os.exit
 
 fun main(args: slice<str>) {
-    val spec = buildSpec()
+    val own spec = buildSpec()
+    defer spec.freeDeep()
 
     val own parsed = parse(args[1..], spec.address()) catch |e| {
         println(renderError(e))
@@ -206,11 +207,11 @@ fun main(args: slice<str>) {
 ## 8. Help
 
 ```bestie
-fun renderHelp(spec: ptr<const Command>): str
-fun renderError(e: CliError): str
+fun renderHelp(spec: ptr<const Command>): own str
+fun renderError(e: CliError): str          // constant text
 ```
 
-Both return a `str`. **Neither prints.** This package does no I/O, so displaying help is an explicit call to `bestie.api.io` — which is what lets a program send help to `stdout` and errors to `stderr`, or capture either in a test.
+Both return text. **Neither prints.** This package does no I/O, so displaying help is an explicit call to `bestie.api.io` — which is what lets a program send help to `stdout` and errors to `stderr`, or capture either in a test.
 
 `--help` is **not** handled automatically. A parser that intercepts a flag and terminates the process is hidden control flow: the program appears to fall through to its own logic and instead exits inside a library call. Declare `help` as an ordinary `Flag` and check it, as §7.1 does.
 
