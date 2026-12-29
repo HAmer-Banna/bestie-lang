@@ -70,7 +70,7 @@ import bestie.lib.concurrency.Fiber
 
 val own f = Fiber.new(() => compute())
 f.join()                                        // wait for it
-Fiber.new([move req]() => serve(req)).detach()  // or let it run on its own
+Fiber.new([move req]() => serve(move req)).detach()  // or let it run on its own
 ```
 
 **Available methods** — the same words as on a `thread`:
@@ -127,7 +127,7 @@ Fiber.new(...)     // ✅
 The same rules as core `thread`:
 
 * The body is a generic callable (`core/fp.md` §6.5); it sees only what its capture list names
-* `[move x]` transfers an owner into the fiber; `[x]` copies a copyable value
+* `[move x]` transfers an owner into the fiber, and the body may move it on (`core/fp.md` §7.7); `[x]` copies a copyable value
 * `ref` cannot cross the spawn boundary
 * Deeply immutable values may be shared by address
 * Body returns `void`

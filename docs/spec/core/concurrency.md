@@ -110,8 +110,8 @@ A thread body sees only its parameters, module-level bindings, and its captures 
 
 ```bestie
 val own u = User.new()
-thread.new(() => use(u)).detach()         // ❌ compile error: u is not captured
-thread.new([u]() => use(u)).detach()      // ❌ compile error: User is a class — not copyable
+thread.new(() => use(u.address())).detach()    // ❌ compile error: u is not captured
+thread.new([u]() => use(u.address())).detach() // ❌ compile error: User is a class — not copyable
 
 val part = xs[0..100]
 thread.new([part]() => use(part)).detach() // ❌ compile error: a slice cannot be kept by a thread
@@ -121,13 +121,13 @@ The last case follows from the view rules (`types.md` §6): `thread.new` keeps i
 
 ### 4.2 Explicit Ownership Transfer
 
-Ownership is moved into a thread with a move capture. The source binding becomes invalid immediately, and the thread body discharges the value when it finishes (`fp.md` §7.7).
+Ownership is moved into a thread with a move capture. The source binding becomes invalid immediately, and the thread body owns it. The body may move it on or free it, and what it still holds when it ends is freed (`fp.md` §7.7).
 
 ```bestie
 val own u = User.new()
-thread.new([move u]() => use(u)).detach()   // ✅ the thread owns u and frees it
+thread.new([move u]() => use(u.address())).detach()   // ✅ the thread owns u, and u is freed when it ends
 
-use(u)    // ❌ compile error: moved value
+use(u.address())    // ❌ compile error: moved value
 ```
 
 ### 4.3 Immutable Sharing
@@ -153,13 +153,13 @@ Race-free to share **by address** — no thread can write through any path:
 ```bestie
 val own ls = List<int>.new()
 ls.add(1)
-val own frozen = move ls.freeze()                       // List<int>.immutable
+val own frozen = ls.freeze()                            // List<int>.immutable
 val own t = thread.new([xs = frozen.address()]() => process(xs))   // ✅ shared read-only
 t.join()                                                // frozen must outlive the thread
 frozen.free()
 ```
 
-`freeze()` is the bridge: it consumes ownership, so after the `move` there is no mutable path left to that storage. Sharing the address of a **mutable** collection is allowed — a `ptr<T>` may cross threads — but its races are the programmer's, exactly as in C (§5). To give a thread a mutable collection outright, move it: `[move ls]`.
+`freeze()` is the bridge: it consumes the list (`oop.md` §9.1.1), so afterwards there is no mutable path left to that storage. Sharing the address of a **mutable** collection is allowed — a `ptr<T>` may cross threads — but its races are the programmer's, exactly as in C (§5). To give a thread a mutable collection outright, move it: `[move ls]`.
 
 ---
 

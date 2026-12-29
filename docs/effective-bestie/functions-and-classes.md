@@ -167,6 +167,56 @@ An `enum` is stored in place, so it cannot contain itself. The cases that have p
 
 This looks like the first example, but it is safe. The `switch` in each function must cover every case, so a new `Multiply` is an error in every function that forgets it. The `if (s is …)` chain gave no such error.
 
+## Sealed Hierarchies — Fixed Cases That Share Behaviour
+
+A `sealed` hierarchy is between the two. Its cases are fixed like those of an `enum`, but each one is a class, with fields of its own and methods that vary:
+
+```bestie
+sealed Payment permits CardPayment, BankTransfer
+
+abstract class Payment {
+    abstract fun fee(): Decimal64                       // varies with the type
+}
+class CardPayment ext Payment  { … }
+class BankTransfer ext Payment { … }
+
+fun describe(p: ptr<const Payment>): own str = switch (p.val) {
+    case CardPayment as c  => "card ending in ${c.lastDigits}"
+    case BankTransfer as b => "transfer from ${b.iban}"
+}
+```
+
+The `switch` needs no `_`, so a new kind of payment is an error in `describe` until you handle it (`core/oop.md` §12.1).
+
+| | `enum` | `sealed` hierarchy | Open hierarchy |
+| - | ------ | ------------------ | -------------- |
+| Who adds cases | You, in one place | You, in the same file | Anyone |
+| Exhaustive `switch` | Yes | Yes | No, it needs `case _` |
+| Stored | In place | As objects | As objects |
+| Passed | Copied or moved | By pointer or moved | By pointer or moved |
+
+Start with an `enum`. Choose `sealed` when the cases have identity, are changed after they are created, or have many methods that vary.
+
+## Which Kind of Class
+
+When you have decided on a type, ask what it **is**:
+
+| It is | Use | Example |
+| ----- | --- | ------- |
+| A few numbers that belong together | `value class` | `Point`, `Duration`, `Color` |
+| A fact: it never changes, and two with the same content are the same | `data class` | A database row, a message, a request body |
+| One of several alternatives | `enum` | `Expr`, a state, a command |
+| A thing that changes, or that holds a resource | `class` | A list, a file, a service |
+| Something large that is built once and read by many threads | `immutable class` | Configuration, a lookup table |
+
+* **`value class` and `data class` are stored in place.** A `List<Point>` is one block of memory. A list of `class` objects holds pointers.
+* **A `value class` owns nothing**, so it is always copied freely. It may hold a view, such as a `str`, and is then a view itself.
+* **A `data class` may own text.** It is then moved instead of copied, and passed as `ptr<const T>` like an object (`core/memory.md` §4.4).
+* **A `class` has identity.** It is never copied, so choose it when "the same one" and "an equal one" are different things.
+* `open` and `abstract` are for the case above: a design in which others replace behaviour.
+
+[Passing and owning](passing-and-owning.md) says how to hand each of them to a function.
+
 ## Extension Functions Are Still Functions
 
 An extension reads like a method:
@@ -185,5 +235,6 @@ It is a free function with different call syntax. It cannot be overridden, it do
 * A class with no fields probably wants to be a few functions.
 * A function that a test needs to replace wants to be a method of an abstract class that the caller stores, or a callable parameter.
 * An abstract class that is only ever a parameter, and never stored, probably wants to be a protocol.
+* A `class` whose fields never change, and that is compared by its content, probably wants to be a `data class`.
 * An `open` class with one subclass and no test double probably wants to be one class.
 * An extension you wish you could override wants to be a member.

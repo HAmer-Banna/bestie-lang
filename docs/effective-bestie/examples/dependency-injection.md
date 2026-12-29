@@ -16,21 +16,35 @@ class SqlUserRepository ext UserRepository {
     override fun find(id: int): own User ? { … }
 }
 
+class Mailer {
+    val ref config: SmtpConfig
+}
+
 class UserService {
     val ref users:  UserRepository
     val ref mailer: Mailer
 }
 
 fun main() {
-    val own db      = postgres.connect(databaseUrl()) catch |e| panic(e.toStr())
-    val own users   = SqlUserRepository.new(db: db.address())
-    val own mailer  = Mailer.new(smtpConfig())
+    val own db = postgres.connect(databaseUrl()) catch |e| panic(e.toStr())
+    defer db.close()
+    val own smtp = SmtpConfig.new(host: "mail.example.com", port: 587)
+    defer smtp.freeDeep()
+
+    val own users = SqlUserRepository.new(db: db.address())
+    defer users.freeDeep()
+    val own mailer = Mailer.new(config: smtp.address())
+    defer mailer.freeDeep()
     val own service = UserService.new(users: users.address(), mailer: mailer.address())
+    defer service.freeDeep()
+
     …
 }
 ```
 
 * `main` **owns** the objects, and the classes refer to them with `ref`. It is visible who frees what: `.address()` in a call lends an object, and `move` would give it away (`core/memory.md` §6).
+* **Write the `defer` right after the object.** They run in reverse order, so nothing is freed while something still refers to it. Leaving one out is a compile-time error.
+* `smtp`, `users`, `mailer`, and `service` live and die in `main`, so the compiler puts them on the stack as far as they fit (`core/memory.md` §12.1).
 * A dependency that can be replaced is an **abstract class**, because a protocol cannot be the type of a field ([Functions and classes](../functions-and-classes.md)). One that is never replaced is just its class, like `Mailer` here.
 * Order is checked: a dependency must exist before it is used.
 * A test builds `UserService` with a `FakeUserRepository`, and needs nothing else.
@@ -84,6 +98,8 @@ class Components {
 val own app = Components.new(db: db.address(), config: smtp.address())
 defer app.freeDeep()                    // frees in reverse order: service first
 ```
+
+**The whole container is one object.** It creates its components itself and never replaces them, so they lie inside it (`core/memory-layout.md` §5.1). Three components cost no allocation of their own, and `app` itself can be on the stack of `main`.
 
 **What no component provides becomes a parameter.** `PgConnection` and `SmtpConfig` are not components, so the container asks for them, and forgetting one is an ordinary compile-time error in `main`.
 

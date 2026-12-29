@@ -239,7 +239,7 @@ The processor emits a `value class PermSet` over a `uint8` with `contains`, `wit
 
 ### 4.2 Backend — Routing
 
-The example web framework (`effective-bestie/examples/web.md`) uses both tiers. An aggregate processor reads every `@Get`/`@Post` method in the module and emits one dispatch function per route plus a router built from a constant table. Tier 1 decodes each `@Body` parameter. A missing path parameter is reported at the user's annotation, at compile time.
+The example web framework (`effective-bestie/examples/web.md`) uses both tiers. An aggregate processor reads every `@Get`/`@Post` method in the module and emits one dispatch function per route, and for each controller a function that adds its routes to the router when the program starts. Tier 1 decodes each `@Body` parameter. A missing path parameter is reported at the user's annotation, at compile time.
 
 ### 4.3 Library — Serialization
 

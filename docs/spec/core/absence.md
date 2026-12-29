@@ -54,14 +54,14 @@ Three things can still end a program around absence. Each is written in the sour
 
 ### Guidance against overuse
 
-Kotlin code sometimes makes everything nullable and chains `?.` through it, which brings back the problem in a new shape: a value that is "maybe there" at every layer, and an `absent` at the end that nobody can trace. Use `T ?` only where absence is a normal, expected outcome — a lookup miss, an optional field, the end of an iterator. Unwrap it as close to its source as possible. A long `?.` chain that ends in `?: defaultValue` is usually a missing check that belongs earlier. `bestie lint` warns on `?: panic` in library code and on `T ?` parameters that every caller passes as present.
+Kotlin code sometimes makes everything nullable and chains `?.` through it, which brings back the problem in a new shape: a value that is "maybe there" at every layer, and an `absent` at the end that nobody can trace. Use `T ?` only where absence is a normal, expected outcome — a lookup miss, an optional field, the end of an iterator. Unwrap it as close to its source as possible. A long `?.` chain that ends in `?: defaultValue` is usually a missing check that belongs earlier. Two signs of it are `?: panic` in library code, and a `T ?` parameter that every caller passes as present.
 
 ---
 
 ## 2. The Type
 
 ```bestie
-fun find(id: int): User ?                // a partial function: a user, or nothing
+fun find(id: int): ptr<const User> ?     // a partial function: a user, or nothing
 fun connect(host: str, port: int ?)      // an optional parameter
 val port: int ?                          // an optional field or binding
 ```
@@ -132,7 +132,7 @@ Rules:
 
 ```bestie
 if (val user = findUser(id)) {
-    sendEmail(user)                  // user: User
+    sendEmail(user)                  // user: ptr<const User>
 } else {
     log("no user ${id}")
 }

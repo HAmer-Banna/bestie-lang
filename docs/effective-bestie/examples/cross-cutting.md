@@ -17,7 +17,7 @@ fun <R, F impl fn() -> R> timed(name: str, metrics: ptr<Metrics>, f: F): R {
     return f()
 }
 
-val report = timed("report.build", metrics, [id]() => buildReport(id))
+val total = timed("orders.total", metrics.address(), [id]() => orderTotal(id))
 ```
 
 The callable is inlined, so this costs the two clock reads and the `record` call. `R` may be `void`, so it also wraps work that returns nothing (`core/types.md` §8.5).
@@ -43,7 +43,7 @@ val own users = TimedUserRepository.new(inner: sql.address(), metrics: metrics.a
 val own app   = UserService.new(users: users.address(), mailer: mailer.address())
 ```
 
-`UserService` does not change, and `main` shows that the repository is timed. This works because `UserRepository` is an abstract class; behaviour in free functions could not be wrapped this way ([Functions and classes](../functions-and-classes.md)).
+Each object is freed by a `defer` in `main`, as in [Dependency injection](dependency-injection.md) §1. `UserService` does not change, and `main` shows that the repository is timed. This works because `UserRepository` is an abstract class; behaviour in free functions could not be wrapped this way ([Functions and classes](../functions-and-classes.md)).
 
 For an abstract class with many methods, a processor can generate the wrapper class. It is a **new** type, so using it is still a visible choice in `main`.
 

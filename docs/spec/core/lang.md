@@ -1477,7 +1477,7 @@ for (path in paths) {
     if (f.isEmpty()) {
         continue
     }
-    process(f)
+    process(f.address())
 }
 ```
 
@@ -1691,7 +1691,7 @@ No hidden operator behavior.
 | `a and b`, `a or b`, `a ?: b`, `f() catch b`, `x?.f(a)` | The left side; the rest only when it is needed |
 
 * The value of a variable is taken when it is reached: in `n + bump(n.address())`, the left `n` is the value before the call.
-* When a part does not complete, because a `try` fails or it panics, nothing to its right is evaluated.
+* When a part does not complete, because a `try` fails or it panics, nothing to its right is evaluated. After a failed `try`, owned values that the parts to its left produced are freed (`memory.md` §7.4).
 * Because `v` is evaluated before the element is found, `xs[0] = grow(xs.address())` never writes to a buffer that the call has replaced.
 * The compiler may still run things in another order, or at the same time, when the program cannot tell the difference. This costs nothing in practice: arithmetic on locals has no effects to observe.
 
@@ -1883,7 +1883,7 @@ defer dst.close()         // runs first
 for (item in items) {
     val own f = try openFile(item.path)
     defer f.close()       // closes after each iteration
-    process(f)
+    process(f.address())
 }
 ```
 

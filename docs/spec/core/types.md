@@ -435,9 +435,9 @@ if (ext.toLower() == "png") { … }
 **The compiler frees it.** When an `own str` is produced as an argument, a receiver, or an operand, and is only viewed there, it is freed as soon as the statement ends, on every path, including an early return through `try`. In the condition of an `if` or a `while`, and in the subject of a `switch`, that is when the condition has been decided.
 
 * The allocation is still visible: `${…}`, `+`, and a call that returns `own str` are written at the place where they happen.
-* If the text is passed to an `own` parameter, it is moved, and nothing is freed here. If a `try` further along in the same call returns before the move happens, the text is freed.
+* If the text is passed to an `own` parameter, it is moved, and nothing is freed here. If a `try` further along in the same call returns before the move happens, the text is freed, as every owned argument is (`memory.md` §7.4).
 * **A view of it cannot be kept.** `val t = s.toUpper().trim()` is a compile-time error, because `t` would view text that is freed at the end of the line. Name the owner first: `val own upper = s.toUpper()`.
-* This rule is for `str` only. Every other owned value still needs a name and a `free` (`memory.md` §7.4).
+* This rule is for `str` only. Every other owned value that is only viewed still needs a name and a `free` (`memory.md` §7.4).
 
 ### Operators
 
@@ -1218,7 +1218,7 @@ val own text = s.toStr()
 `T ?` is **core syntax**. It is the type of a value that may be absent. It is not a second null; there is no implicit empty state on other types.
 
 ```bestie
-fun find(id: int): User ?
+fun find(id: int): ptr<const User> ?
 fun connect(host: str, port: int ?)
 val token: int ?
 ```

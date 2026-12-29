@@ -222,6 +222,7 @@ Bestie ships no framework. **We encourage users to build and publish their own l
 * **Compile-time reflection** lets a library read a user's types and annotations and compile to direct code (`core/metaprogramming.md` §2).
 * **Processors** let a library turn annotations into generated declarations — route tables, containers, builders — that are visible, cached, and bounded (`core/metaprogramming.md` §3).
 * **The package manager** publishes and resolves them (`tools/package-manager.md`). The `bestie/` namespace is reserved for projects of the language maintainers, which use the same public mechanisms and have no privilege.
+* **Guides** in `effective-bestie` say how to use the language well: passing and owning, functions and classes, errors and cleanup, text, concurrency, and speed.
 * **Worked examples** in `effective-bestie/examples` show complete designs for a web framework, dependency injection, cross-cutting behaviour, row mapping, a job scheduler, and stream operators. They are examples, not products.
 
 No framework may add runtime reflection or runtime scanning, because the language has neither.

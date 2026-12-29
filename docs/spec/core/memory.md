@@ -712,11 +712,28 @@ This is still the programmer's own `freeDeep()`, written where it can be read. T
 
 **Exception — construction failure cleanup:**
 
-The compiler inserts cleanup in two cases only. The first is fallible `init()` failure (see oop.md section 11.6). When a fallible `init()` returns an error, the compiler emits field-drop logic in reverse initialization order before returning the error to the caller. This is not silent: it is a specified protocol that is deterministic and part of the construction contract. The programmer declares the failure path with `! ErrorSet`; the compiler handles the cleanup mechanics for the already-initialized fields. This is not RAII — it is a well-defined, bounded exception to the no-implicit-cleanup rule, scoped entirely to the construction failure path.
+The compiler inserts cleanup in three cases only. The first is fallible `init()` failure (see oop.md section 11.6). When a fallible `init()` returns an error, the compiler emits field-drop logic in reverse initialization order before returning the error to the caller. This is not silent: it is a specified protocol that is deterministic and part of the construction contract. The programmer declares the failure path with `! ErrorSet`; the compiler handles the cleanup mechanics for the already-initialized fields. This is not RAII — it is a well-defined, bounded exception to the no-implicit-cleanup rule, scoped entirely to the construction failure path.
 
 **Exception — text built inside a call:**
 
 An `own str` that is produced in the middle of an expression and only viewed there, as in `println("Hello ${name}")`, has no name that could be used to free it. The compiler frees it when the statement ends (`types.md` §3). This covers text only. The value is never bound, so no obligation that the programmer can see is discharged in secret, and the allocation is written at the place where it happens. Any other owned value that is produced and not bound is a leak error.
+
+**Exception — a call that is never made:**
+
+Arguments are evaluated from left to right (`lang.md` §15.6). When one of them leaves the function, because a `try` fails or a `?: return` is taken, the arguments before it may already have produced owned values. The call that would have taken them never happens, and they have no names:
+
+```bestie
+return User.new(
+    email: try textColumn(row, "email"),      // new text
+    name:  try textColumn(row, "name")        // if this fails, the email is freed
+)
+```
+
+The compiler frees these values, in reverse order, as `freeDeep()` does. It is the same case as a failed `init()`: an object that was begun and never completed.
+
+* It covers values that were **produced in the expression and would have been moved into it**: `own` arguments, and the elements of a collection literal or a tuple.
+* **A value with a name is not affected.** In `f(move a, try g())`, `a` is moved only when `f` is called. If `g` fails, `a` is still ours, and an `errdefer` must free it.
+* A value that cannot be freed this way, because its type has a `private deinit()` (`oop.md` §9.1.1), needs a name first. Producing it before an argument that may leave is a compile-time error.
 
 ---
 

@@ -148,17 +148,22 @@ Bestie must be usable with **no operating system and no runtime**: firmware, boo
 
 ### 3.2 Speed and Elegance in Balance
 
-Section 2 is the commitment. Every new spec document states which rules it relies on, and the performance-critical features below are on the roadmap because both territories need them:
+Section 2 is the commitment. Every new spec document states which rules it relies on.
+
+**Already in the spec:**
+
+* **P1: SIMD** — `simd<T>[N]`, one portable type for every CPU, with `asm` behind `when` for special instructions (`spec/core/types.md` §5a)
+* **P4: Profile-guided and whole-program optimization** in the toolchain (`spec/tools/package-manager.md` §4.7)
+* **P5: Knowing what a write cannot change** — from `val`, `const`, exclusive slices, and fields whose address no code takes (`compiler/codegen-advantages.md` §2.1)
+* **P6: A private calling convention** for non-`export` functions — results, `T ! E`, and `T ?` in registers (§2.3 there)
+
+**Roadmap.** Both territories need these:
 
 | # | Gap | Who needs it |
 | - | --- | ------------ |
-| P1 | **SIMD** — `simd<T>[N]`, one portable type for every CPU, with `asm` behind `when` for special instructions (`spec/core/types.md` §5a) | Engines, browsers, codecs, trading analytics |
 | P2 | **Allocator-aware collections and `new`** — an arena per frame, request, or message | Game engines, trading gateways, compilers |
-| P3 | **Fallible element access** — `xs.at(i): T ?` beside panicking `xs[i]`, for indices from untrusted input | Backend services, parsers |
-| P4 | **Profile-guided and whole-program optimization** in the toolchain (`spec/tools/package-manager.md` §4.7) | Every hot path |
-| P5 | **Knowing what a write cannot change** — from `val`, `const`, exclusive slices, and fields whose address no code takes (`compiler/codegen-advantages.md` §2.1) | Every loop; vectorization |
-| P6 | **Private calling convention** for non-`export` functions — results, `T ! E`, and `T ?` in registers (§2.3 there) | Every call |
-| P7 | **`@checkFree`** — a compile-time error if a bounds check survives in a function (§2.7 there) | Engines, codecs, trading hot paths |
+| P3 | **Fallible element access** — a method that is absent when the index is out of bounds, beside `xs[i]`, `get`, and `at`, which panic; for indices from untrusted input | Backend services, parsers |
+| P7 | **`@checkFree`** — a compile-time error if a bounds check survives in a function (`compiler/codegen-advantages.md` §2.7) | Engines, codecs, trading hot paths |
 | P8 | **Compressed references** — `rel<T>`, a 32-bit offset into an arena or region (§3.4 there) | Compilers, graphs, shared memory, zero-copy formats |
 | P9 | **`List<T>.soa`** — struct-of-arrays collections built with compile-time reflection (§3.5 there) | Game and physics engines, analytics |
 
@@ -184,14 +189,13 @@ Territory two lives or dies on backend productivity.
 
 Bestie enters the operating-system world, and existing C++ codebases, gradually. That only works if mixing is easy in both directions.
 
-**Already in the spec:** `foreign fun` with C type mapping and explicit ownership, `@repr(C)`, callbacks (`api/foreign.md`); `export(c)` with a generated C header; `staticlib` and `dynlib` targets; `[native]` linking; compiling C sources in the same build; run-time `openLibrary` (`modules-and-packaging.md` §13, `foreign.md` §11). `bestie bind` writes the declarations for a C header, with its enums, unions, bit-fields, and macro constants (`tools/tools.md` §9). Debug information is DWARF or PDB, so one debugger follows a call from Bestie into C and back (`tools/tools.md` §5).
+**Already in the spec:** `foreign fun` with C type mapping and explicit ownership, `@repr(C)`, callbacks, and one rule for who frees memory that crosses (`api/foreign.md`); `export(c)` with a generated C header; `staticlib` and `dynlib` targets; `[native]` linking; compiling C sources in the same build; run-time `openLibrary` (`modules-and-packaging.md` §13, `foreign.md` §11). `bestie bind` writes the declarations for a C header, with its enums, unions, bit-fields, and macro constants (`tools/tools.md` §9). Debug information is DWARF or PDB, so one debugger follows a call from Bestie into C and back (`tools/tools.md` §5).
 
 **Roadmap:**
 
 | # | Gap | Why |
 | - | --- | --- |
 | C3 | **C++ sources in `native.compile`**, and generated `extern "C"` shims for C++ classes, plus a generated `.hpp` with RAII wrappers for Bestie exports | Incremental adoption inside C++ codebases |
-| C5 | **Allocator boundary rules** — who frees memory that crosses, stated once | Bestie's sized allocator cannot free `malloc` memory, and vice versa |
 
 ### 3.5 Focus on the Home Territory
 

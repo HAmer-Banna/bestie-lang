@@ -220,7 +220,7 @@ val own ls = List<int>.new()
 ls.add(1)
 ls.add(2)
 
-val own frozen = move ls.freeze()    // List<int>.immutable — ls is now invalid
+val own frozen = ls.freeze()         // List<int>.immutable — ls is now invalid
 frozen.add(3)                        // ❌ 'add' is not available
 ```
 

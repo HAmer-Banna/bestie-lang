@@ -1546,10 +1546,10 @@ The bridge from a mutable value to a shareable one is **`freeze()`**, which cons
 val own ls = List<int>.new()
 ls.add(1)
 
-val own frozen = move ls.freeze()   // List<int>.immutable — ls is now invalid
+val own frozen = ls.freeze()        // List<int>.immutable — ls is now invalid
 ```
 
-Because `move` invalidates the source, no mutable path to that storage survives the call. That is what makes the result safe to hand to another thread with no lock.
+Because `freeze()` is a consuming method (§9.1.1), `ls` is gone, and no mutable path to that storage survives the call. That is what makes the result safe to hand to another thread with no lock.
 
 User responsibility:
 

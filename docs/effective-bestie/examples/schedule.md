@@ -50,10 +50,14 @@ class Maintenance {
 
 fun main() {
     val own sessions = SessionStore.new(db: openDb())
-    val own mailer   = Mailer.new(smtp: smtpConfig())
-    val own jobs     = Maintenance.new(sessions: sessions.address(), mailer: mailer.address())
+    defer sessions.freeDeep()
+    val own mailer = Mailer.new(smtp: smtpConfig())
+    defer mailer.freeDeep()
+    val own jobs = Maintenance.new(sessions: sessions.address(), mailer: mailer.address())
+    defer jobs.freeDeep()
 
     val own scheduler = Scheduler.new()
+    defer scheduler.freeDeep()             // runs first: the scheduler refers to `jobs`
     scheduler.onFailure((run: ptr<const JobRun>) => log("job ${run.val.name} failed: ${run.val.error}"))
     scheduler.mount(jobs.address())
     scheduler.start()
@@ -64,7 +68,7 @@ fun main() {
 }
 ```
 
-A job is a method on an ordinary class. Its dependencies are `ref` fields, wired in `main` like a `example/web` controller.
+A job is a method on an ordinary class. Its dependencies are `ref` fields, wired in `main` like an `example/web` controller.
 
 ## 2. Annotations
 
@@ -92,10 +96,12 @@ Six fields — `second minute hour day-of-month month day-of-week` — or five, 
 ## 3. Jobs Without Annotations
 
 ```bestie
-scheduler.every(Duration.new(10 as Seconds), () => metrics.flush())
-scheduler.cron("0 */15 * * * *", () => cache.refresh()) catch |e| panic(e.toStr())
-scheduler.once(at: deadline, () => report.close())
+scheduler.every(Duration.new(10 as Seconds), [m = metrics.address()]() => m.val.flush())
+scheduler.cron("0 */15 * * * *", [c = cache.address()]() => c.val.refresh()) catch |e| panic(e.toStr())
+scheduler.once(at: deadline, [r = report.address()]() => r.val.send())
 ```
+
+The capture list says what a job refers to (`core/fp.md` §7). The scheduler keeps the jobs in one list, although each lambda has its own type, so it puts each one in a `Closure` (`lib/functional.md`). That is one allocation for each job with captures, when it is registered. What a job points at must outlive the scheduler, as with `ref`.
 
 A run-time cron string can be wrong, so `scheduler.cron` returns `void ! CronError`. The annotation form never fails at run time because its expression was checked when the program was compiled.
 
@@ -147,7 +153,7 @@ abstract class JobStore {
     abstract fun lastRun(job: str): Instant ? ! StoreError
 }
 
-val own scheduler = Scheduler.new(store: PostgresJobStore.new(pool: pool))
+val own scheduler = Scheduler.new(store: PostgresJobStore.new(pool: pool.address()))
 ```
 
 * With a shared store, several instances of a service run each job **once per scheduled time**: the instance whose `tryAcquire` succeeds runs it, and the others skip. No leader election is needed.
@@ -157,7 +163,24 @@ val own scheduler = Scheduler.new(store: PostgresJobStore.new(pool: pool))
 
 ## 8. Testing
 
-`Scheduler.new(clock: TestClock.new(start))` replaces real time. `clock.advance(Duration.new(300 as Seconds))` runs every job that became due, in order, in the test's fiber, so scheduled behaviour is tested deterministically and instantly with `bestie.lib.test`.
+The scheduler does not call `now()` itself. It asks a clock that it stores. `Scheduler.new()` uses the system's, and a test passes another one, so `Clock` is an abstract class ([Functions and classes](../functions-and-classes.md)):
+
+```bestie
+abstract class Clock {
+    abstract fun now(): Instant                              // for cron schedules
+    abstract fun monotonic(): Duration                       // for intervals
+    abstract fun sleep(d: Duration): void ! CancelError
+}
+
+val own clock = TestClock.new(start)
+defer clock.freeDeep()
+val own scheduler = Scheduler.new(clock: clock.address())
+defer scheduler.freeDeep()
+
+clock.advance(Duration.new(300 as Seconds))
+```
+
+`advance` runs every job that became due, in order, in the test's fiber, so scheduled behaviour is tested deterministically and instantly with `bestie.lib.test`.
 
 ## 9. What Is Generated
 
@@ -169,12 +192,13 @@ For `Maintenance`, the processor emits a constant job table and a `Scheduler.mou
 fun Scheduler.mount(c: ptr<Maintenance>) {
     this.add(JobSpec.every("Maintenance.expireSessions", Duration.new(300 as Seconds), Overlap.Skip, Misfire.RunOnce),
              c, Maintenance_expireSessions)
-    this.add(JobSpec.cron("Maintenance.sendDigest", CRON_0, zone("Europe/Berlin"), Overlap.Skip, Misfire.RunOnce,
+    this.add(JobSpec.cron("Maintenance.sendDigest", CRON_0, ZONE_0, Overlap.Skip, Misfire.RunOnce,
                           retry: RetryPolicy.new(times: 3, backoff: Duration.new(30 as Seconds))),
              c, Maintenance_sendDigest)
 }
 
 const CRON_0 = CronSchedule.new(…)       // the bit sets, already parsed from the expression
+const ZONE_0 = TimeZone.of("Europe/Berlin")
 ```
 
 Cron expressions are parsed at compile time into bit sets, so finding the next run time is a few bit operations with no string parsing at run time.

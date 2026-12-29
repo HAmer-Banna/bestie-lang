@@ -347,10 +347,10 @@ val own ls = List<int>.new()
 ls.add(1)
 ls.add(2)
 
-val own frozen = move ls.freeze()   // List<int>.immutable — ls is now invalid
+val own frozen = ls.freeze()        // List<int>.immutable — ls is now invalid
 ```
 
-Because `move` invalidates the source, no mutable path to that storage survives, which is what makes the result safe to share across threads with no lock (`core/oop.md` §14).
+Because `freeze()` ends the source, no mutable path to that storage survives, which is what makes the result safe to share across threads with no lock (`core/oop.md` §14).
 
 **Comparison:**
 
@@ -784,7 +784,7 @@ val own values = scores.values().asSequence().toList()    // {92, 85}, in the ma
 `List<int>` and `List<int>.immutable` are distinct, invariant types (§3.3), so neither converts to the other implicitly. `freeze()` is the only bridge, and it **consumes ownership**:
 
 ```bestie
-fun freeze(own xs: List<int>): own List<int>.immutable
+fun freeze(own this): own List<int>.immutable        // a method of List<int>
 ```
 
 ```bestie
@@ -792,12 +792,12 @@ val own ls = List<int>.new()
 ls.add(1)
 ls.add(2)
 
-val own frozen = move ls.freeze()   // List<int>.immutable
-ls.add(3)                           // ❌ ls was moved
+val own frozen = ls.freeze()        // List<int>.immutable
+ls.add(3)                           // ❌ ls was consumed
 frozen.add(3)                       // ❌ 'add' is not available
 ```
 
-Why ownership must be consumed: a plain `List<int>` → `List<int>.immutable` conversion would leave the caller holding a mutable alias to the same storage, so "immutable" would mean only *"I will not mutate it"* — useless for the thread-safety guarantee that is the point (`core/oop.md` §14). Because `move` invalidates the source, no mutable path survives the call, and the result is safe to share across threads with no lock.
+Why ownership must be consumed: a plain `List<int>` → `List<int>.immutable` conversion would leave the caller holding a mutable alias to the same storage, so "immutable" would mean only *"I will not mutate it"* — useless for the thread-safety guarantee that is the point (`core/oop.md` §14). Because `freeze()` is a consuming method (`core/oop.md` §9.1.1), no mutable path survives the call, and the result is safe to share across threads with no lock.
 
 `freeze()` performs **no copy and no allocation**. The storage is unchanged; only the static type of the handle differs. It is available on every collection family. Core `array<T>` does not need it: an array is a value type, and a `val` array is already frozen (`core/types.md` §5.13).
 

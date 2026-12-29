@@ -261,7 +261,7 @@ There is no runtime empty value.
 A complete function guarantees that it returns a value on all execution paths.
 
 ```bestie
-fun getUser(id: int): User {
+fun getUser(id: int): ptr<const User> {
     return repository.find(id)
 }
 ```
@@ -289,7 +289,7 @@ fun f(): int {
 `T ?` is core syntax (`absence.md`). On a function return it is the natural spelling: a partial function either returns a value or returns nothing.
 
 ```bestie
-fun getUser(id: int): User ?
+fun getUser(id: int): ptr<const User> ?
 ```
 
 Inside the function body:
@@ -297,7 +297,7 @@ Inside the function body:
 - bare `return` → the result is absent
 
 ```bestie
-fun getUser(id: int): User ? {
+fun getUser(id: int): ptr<const User> ? {
     if (exists(id)) {
         return repository.find(id)
     }
@@ -307,7 +307,7 @@ fun getUser(id: int): User ? {
 
 Rules:
 
-* Caller always receives `User ?` — no hidden null, no truthiness check
+* Caller always receives `ptr<const User> ?` — no hidden null, no truthiness check
 * Compiler enforces exhaustiveness — the absent case must be handled
 * No implicit exceptions, no sentinel values
 * Optional **parameters and fields** use the same syntax: `fun connect(host: str, port: int ?)`, `val port: int ?`. `?` is not return-only.
@@ -322,11 +322,11 @@ The result of a partial function is `T ?`, and the caller must handle the absent
 
 ```bestie
 val user = getUser(id) ?: return                 // absent → return
-val user = getUser(id) ?: User.anonymous()       // absent → fallback
-val city = getUser(id)?.address.city             // str ?
+val user = getUser(id) ?: guest.address()        // absent → fallback
+val city = getUser(id)?.val.address.city         // str ?
 
 if (val user = getUser(id)) {
-    sendEmail(user)                              // user: User
+    sendEmail(user)                              // user: ptr<const User>
 } else {
     println("user not found")
 }
@@ -896,9 +896,21 @@ send.freeDeep()              // frees conn with the lambda
 Rules:
 
 * The lambda now holds an ownership obligation, so it is itself an `own` value: it is not copyable, it is moved like any owner, and it is discharged with `freeDeep()`, which frees its moved captures in reverse capture order (`memory.md` §7.2). Forgetting to discharge it is the ordinary leak error.
-* Inside the body, a moved capture is a **borrow** of the lambda's field — readable and mutable through, but it cannot be moved out, freed, or stored. The rule is the one for binding a place in `if`-let (§3.3).
+* **A lambda may be called again**, so inside the body a moved capture is a **borrow** of the lambda's field — readable and mutable through, but it cannot be moved out, freed, or stored. The rule is the one for binding a place in `if`-let (§3.3).
 * A callable with a moved capture binds a generic `F` (`own f: F`) or a `Closure`, and converts to `fn[]` like any callable. It never converts to `fn` or `foreign fn`.
 * To hand the value away from inside the body, capture it as `[var move x]` with type `own T ?`, and `move` out of it — leaving it `absent`, as with any optional place (§3.5).
+
+**A body that runs exactly once may give its captures away.** `thread.new`, `Fiber.new`, and `TaskGroup.spawn` are compiler-known, and call their body once. In a lambda that is written directly in such a call, a moved capture is an ordinary owned local of the body. It may be moved on, freed, or ended by a consuming method:
+
+```bestie
+Fiber.new([move sock]() => {
+    serveClient(move sock) catch |e| { logFailure(e) }     // the function owns the socket now
+}).detach()
+```
+
+* What the body still holds when it ends is freed, as `freeDeep()` on the lambda would do. So `[move u]() => use(u.address())` needs no `free`.
+* A capture that cannot be freed this way, because its type has a `private deinit()` (`oop.md` §9.1.1), must be ended by the body on every path.
+* A lambda that was stored in a variable first follows the general rule above.
 
 ### 7.8 Initialized Capture — `[name = expr]`
 

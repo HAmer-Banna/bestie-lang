@@ -42,6 +42,7 @@ fun findUserById(conn: ptr<DbConnection>, id: int64): own User ? ! DbError { …
 ```
 
 * The object is built with `User.new`, so its rules are checked as for any other object.
+* If reading `full_name` fails, the email that was already copied is freed (`core/memory.md` §7.4). The generated code needs no cleanup of its own.
 * `NULL` in a column whose field is not optional is an error, not a zero.
 * A field type with no column mapping, or a class without `@Id`, is a compile-time error at the annotation.
 
@@ -54,17 +55,12 @@ fun activeUsers(conn: ptr<DbConnection>): own List<own User> ! DbError {
     defer cur.close()
 
     val own users = List<own User>.new()
-    readUsers(cur.address(), users.address()) catch |e| {
-        users.freeDeep()                    // the rows read so far
-        return e
-    }
-    return move users
-}
+    errdefer users.freeDeep()               // the rows read so far, if a later one fails
 
-fun readUsers(cur: ptr<DbCursor>, users: ptr<List<own User>>): void ! DbError {
-    try for (row in cur.val) {
-        users.val.add(try userFromRow(row))
+    try for (row in cur) {
+        users.add(try userFromRow(row))
     }
+    return users
 }
 ```
 

@@ -279,6 +279,14 @@ Rules:
 2. Returned pointers are treated as **unowned**
 3. Caller must explicitly convert or wrap foreign memory
 4. No automatic lifetime extension
+5. **Memory is freed by the side that allocated it.** The two allocators do not know each other: Bestie's needs the size when it frees, and C's `free` reads it from its own bookkeeping. Memory given to the wrong one is corrupted
+
+| Memory from | Goes to | Who frees it |
+| ----------- | ------- | ------------ |
+| C | Bestie | Bestie calls the library's own free function, in the `deinit` of a wrapper class, as below |
+| Bestie | C, for one call | Bestie, after the call. C must not keep the address |
+| Bestie | C, which keeps it | Bestie, when C hands it back through an `export(c)` function made for that, such as `acme_result_free` |
+| Bestie | C code that will call `free` on it | Allocate it with C's `malloc` in the first place |
 
 ```bestie
 foreign fun malloc(size: uint): ptr<byte> ?
