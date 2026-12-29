@@ -15,7 +15,7 @@ Bestie's rules remove those assumptions for every function and type that does no
 | C must assume | Bestie knows, because | Spec |
 | ------------- | --------------------- | ---- |
 | Two pointers may alias | `own` is unique, `val` parameters cannot be written, `const`/`immutable` data never changes | `spec/core/memory.md` §5–§6, `spec/core/immutability.md` |
-| Any function may be called by foreign code | Only `export` functions are visible outside the program; every Bestie program is closed at link time | `spec/std-api/foreign.md` §4.3, `spec/core/memory-layout.md` §7.1 |
+| Any function may be called by foreign code | Only `export` functions are visible outside the program; every Bestie program is closed at link time | `spec/api/foreign.md` §4.3, `spec/core/memory-layout.md` §7.1 |
 | Field order is the declared order | Layout is the compiler's choice, except under `@repr(C)` | `spec/core/memory-layout.md` §4, §13 |
 | Any bit pattern may be a valid value | Ranges, enums, `bool`, `char`, and non-null references have unused patterns | `spec/core/memory-layout.md` §11 |
 | A call may throw and unwind | There are no exceptions and no unwinding | `spec/core/exceptions.md`, `spec/core/freestanding.md` §10.4 |
@@ -78,7 +78,7 @@ Several features that cost run time in other languages cost none in Bestie:
 | Feature | Elsewhere | Bestie |
 | ------- | --------- | ------ |
 | Serialization, row mapping | Runtime reflection or generated tables | Compile-time loops unrolled into direct field access (`spec/core/metaprogramming.md` §2) |
-| Regular expressions | Compiled at startup, cached | A `const` regex is a finished DFA in `.rodata` (`spec/std-lib/regex.md` §2.1) |
+| Regular expressions | Compiled at startup, cached | A `const` regex is a finished DFA in `.rodata` (`spec/lib/regex.md` §2.1) |
 | Range checks on newtypes | Checked on every use | Checked once at construction (`spec/core/lang.md` §6.2) |
 | Platform selection | Runtime flags or preprocessor | `when` erases the losing branch (`spec/core/lang.md` §25) |
 | Generic code | Boxing or dynamic dispatch | Monomorphized, with array lengths as constants (`spec/core/lang.md` §7.2) |
@@ -139,7 +139,7 @@ The niche choice is invisible to programs (`memory-layout.md` §11.3), so this c
 
 A 64-bit pointer is often twice what is needed. Java (compressed oops), V8 (pointer compression), and Goose (relative references) use 32-bit offsets inside a bounded region instead, which halves the size of pointer-heavy structures and makes them position-independent — they can be written to a file or placed in shared memory and used as they are.
 
-**Proposal.** A reference type relative to an arena or region, `rel<T>` with a 32-bit (or narrower) offset, checked against the region's size. It would serve the arena-per-request pattern (`vision.md` P2), shared memory (`spec/std-api/ipc.md`), and zero-copy serialization (`vision.md` E5). Because it is a distinct type, its cost and its region are visible at the declaration (`vision.md` Rule 3).
+**Proposal.** A reference type relative to an arena or region, `rel<T>` with a 32-bit (or narrower) offset, checked against the region's size. It would serve the arena-per-request pattern (`vision.md` P2), shared memory (`spec/api/ipc.md`), and zero-copy serialization (`vision.md` E5). Because it is a distinct type, its cost and its region are visible at the declaration (`vision.md` Rule 3).
 
 **Status:** proposed (`vision.md` §3.2, P8). Needs a spec of its own.
 
@@ -147,7 +147,7 @@ A 64-bit pointer is often twice what is needed. Java (compressed oops), V8 (poin
 
 A `List<Particle>` stores whole particles one after another. A loop that reads only `position` still pulls every other field into the cache. A struct-of-arrays layout stores each field in its own array, so that loop reads only positions.
 
-**Proposal.** A `List<T>.soa` representation variation (`spec/std-lib/collections.md` §3) that stores each field of `T` separately. It is a variation, so it changes cost and not API: `ps[i].position` still works. It is built with compile-time reflection (`metaprogramming.md` §2), so it is library code, not compiler magic.
+**Proposal.** A `List<T>.soa` representation variation (`spec/lib/collections.md` §3) that stores each field of `T` separately. It is a variation, so it changes cost and not API: `ps[i].position` still works. It is built with compile-time reflection (`metaprogramming.md` §2), so it is library code, not compiler magic.
 
 **Status:** proposed (`vision.md` §3.2, P9).
 

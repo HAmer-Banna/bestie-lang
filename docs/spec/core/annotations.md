@@ -72,7 +72,7 @@ Bestie ships with a set of **built-in annotations** understood by the compiler a
 
 | Annotation | Targets | Effect |
 | ---------- | ------- | ------ |
-| `@trusted` | expression, local binding | Suppresses a compiler-inserted check the programmer undertakes to uphold: range construction (`lang.md` §6.2), checked narrowing (`types.md` §2.1), dropping pointee `const` (`memory.md` §8.8), reinterpreting an address as code (`memory.md` §8.9). Searchable by design |
+| `@trusted` | expression, local binding | Suppresses a compiler-inserted check the programmer undertakes to uphold: range construction (`lang.md` §6.2), checked narrowing (`types.md` §2.1), dropping pointee `const` (`memory.md` §8.8). Searchable by design |
 | `@pure` | function | Side-effect free; callable in `const` initializers (`lang.md` §4.1) |
 | `@noInline` | function | Suppresses inlining for stack-trace and profiling clarity |
 | `@inline` | function | Must be inlined at every call; impossible inlining is a compile-time error (`freestanding.md` §9) |
@@ -126,7 +126,7 @@ Annotations never appear on statements, blocks, or control-flow keywords. `@trus
 
 ## Evolution — `@since` and `@deprecated`
 
-Bestie's layering is built on the premise that **std-lib and std-api may retire what did not earn its place**, while core does not (`platform.md` §12). These two annotations are how that premise is expressed in source and enforced by the compiler. Without them the layering would be a convention rather than a mechanism.
+Bestie's layering is built on the premise that **lib and api may retire what did not earn its place**, while core does not (`platform.md` §12). These two annotations are how that premise is expressed in source and enforced by the compiler. Without them the layering would be a convention rather than a mechanism.
 
 They are core annotations because the compiler acts on them and because every layer needs them — not because core expects to use them often.
 
@@ -137,12 +137,12 @@ They are core annotations because the compiler acts on them and because every la
 public fun rotateLeft(n: int): int { ... }
 ```
 
-Records the version of the **declaring layer** in which the symbol first appeared. `platform.md` §6 versions each layer separately, so `@since("1.4")` on a `bestie.lib` symbol means std-lib 1.4.
+Records the version of the **declaring layer** in which the symbol first appeared. `platform.md` §6 versions each layer separately, so `@since("1.4")` on a `bestie.lib` symbol means lib 1.4.
 
-A project declares the toolchain it targets (`modules-and-packaging.md` §3.2), which fixes the std-lib and std-api versions; a std-framework dependency declares its own version. Using a symbol newer than that floor is a compile-time error, not a link failure:
+A project declares the toolchain it targets (`modules-and-packaging.md` §3.2), which fixes the lib and api versions; a dependency declares its own version. Using a symbol newer than that floor is a compile-time error, not a link failure:
 
 ```
-error: 'rotateLeft' requires std-lib >= 1.4, but this project declares bestie = "1.2" (std-lib 1.2)
+error: 'rotateLeft' requires lib >= 1.4, but this project declares bestie = "1.2" (lib 1.2)
 ```
 
 This is what makes the version numbers in `platform.md` §6 a contract rather than a label.
@@ -178,7 +178,7 @@ Behavior:
 * `@deprecated` is **compile-time only**, like every annotation: nothing about it reaches the binary.
 
 ```
-warning: 'Arena' is deprecated since std-lib 1.6 and will be removed in 2.0
+warning: 'Arena' is deprecated since lib 1.6 and will be removed in 2.0
          superseded by the allocator protocol
          replace with: BumpAllocator
 ```
@@ -187,8 +187,8 @@ warning: 'Arena' is deprecated since std-lib 1.6 and will be removed in 2.0
 
 | Layer | Policy |
 | ----- | ------ |
-| **std-api** | Freely, with a stated `removedIn` |
-| **std-lib** | Conservatively, with a stated `removedIn`, **except** cited symbols |
+| **api** | Freely, with a stated `removedIn` |
+| **lib** | Conservatively, with a stated `removedIn`, **except** cited symbols |
 | **core** | Effectively never. Removing core syntax is a `lang` major version and a language break (`platform.md` §6) |
 
 **Cited symbols cannot be deprecated.** A symbol listed in `core/lang.md` §27 is named by a core rule, so retiring it would change what a keyword or operator means. `@deprecated` on such a symbol is a compile-time error:
@@ -201,16 +201,16 @@ To retire one, the core citation must be removed first — which is a core chang
 
 ---
 
-## Usage in the Standard Framework
+## Usage in Frameworks
 
-Annotations are **extensively used** across Bestie’s standard framework, including but not limited to:
+Declared annotations are what frameworks are built on, for example:
 
 * Web frameworks
-* ORM and persistence layers
-* Dependency Injection systems
+* Row mapping and persistence
+* Dependency injection
 * Validation and schema generation
 
-Because annotations are compile-time only, these frameworks achieve:
+Worked examples of each of the first three are in `effective-bestie/examples`. Because annotations are compile-time only, such frameworks achieve:
 
 * Zero reflection overhead
 * Strong static guarantees

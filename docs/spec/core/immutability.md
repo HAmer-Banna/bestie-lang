@@ -22,8 +22,8 @@ Bestie separates two independent concerns:
 These are independent:
 
 ```bestie
-val arr : array<int>[3]    // binding frozen, elements still mutable
-var s   : str = "hello"    // binding rebindable, but str has no mutation API
+val own ls = List<int>.new()   // binding frozen, the list can still change
+var s : str = "hello"          // binding rebindable, but str has no mutation API
 ```
 
 `val` alone is **not** always sufficient to prevent all mutation. The type decides what else is needed.
@@ -202,9 +202,9 @@ An `immutable class` may not declare `var` fields or `var` properties, and may n
 
 ---
 
-## 7. Std-Lib Collections
+## 7. Lib Collections
 
-`List<T>`, `Set<T>`, `Map<K,V>`, `Deque<T>`, and `PriorityQueue<T>` are reference-type `class` instances. Immutability is selected as a **variation** (`std-lib/collections.md`):
+`List<T>`, `Set<T>`, `Map<K,V>`, `Deque<T>`, and `PriorityQueue<T>` are reference-type `class` instances. Immutability is selected as a **variation** (`lib/collections.md`):
 
 | Declaration | Rebind? | Mutate? |
 | ----------- | ------- | ------- |
@@ -224,7 +224,7 @@ val own frozen = move ls.freeze()    // List<int>.immutable — ls is now invali
 frozen.add(3)                        // ❌ 'add' is not available
 ```
 
-`List<int>` and `List<int>.immutable` are **distinct types with no conversion between them**; `freeze()` is the only bridge, and it consumes its input. See `std-lib/collections.md` for the full variation rules.
+`List<int>` and `List<int>.immutable` are **distinct types with no conversion between them**; `freeze()` is the only bridge, and it consumes its input. See `lib/collections.md` for the full variation rules.
 
 ---
 
@@ -242,9 +242,11 @@ frozen.add(3)                        // ❌ 'add' is not available
 | `var p: ptr<const T>` | yes | no |
 | `val p: ptr<const T>` | no | no |
 
+* **`.address()` respects the binding.** The address of a `val` or `const` of a value type is a `ptr<const T>`, so a frozen value cannot be changed through a pointer to it (`memory.md` §8.3)
+* **`const p: ptr<T>`** is an address fixed at compile time, made with `ptr<T>.fromAddr(u)` (`memory.md` §8.7)
 * `const` here is **shallow** — it freezes exactly one level of indirection, per C. Nested pointers apply it independently at each level (`memory.md` §8.6).
 * The address word is `p.addr` (`uint`); `p.toStr()` / `"${p}"` print that address, not `p.val` (`memory.md` §8.4.2)
-* Index writes (`p[0] = v`) follow the same pointee rule as `p.val = v`
+* A pointer has no index form. `p.offset(i).val = v` follows the same pointee rule as `p.val = v`; for many elements, use `p.toSlice(n)` (`memory.md` §8.5.2)
 
 ---
 
@@ -269,10 +271,10 @@ frozen.add(3)                        // ❌ 'add' is not available
 | `array<T>[N]` | core value type | ✅ elements (`var`) | ✅ freezes all elements | n/a — `val` is enough | ✅ literal only |
 | `slice<T>` | core view | ❌ (`slice<var T>` ✅) | ✅ | n/a — use `slice<T>` | ❌ |
 | `class` / `open` / `abstract` | class | ✅ | ❌ reference only | ✅ `immutable class` | ❌ |
-| `List<T>` `Set<T>` `Map<K,V>` | std-lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ✅ literal only |
-| `Deque<T>` `PriorityQueue<T>` | std-lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ❌ |
-| `ptr<T>` | raw pointer | ✅ | ❌ no rebind only | n/a — use `ptr<const T>` | ❌ |
-| `ptr<const T>` | pointer-to-const | ❌ through it | binding: depends | n/a | ❌ |
+| `List<T>` `Set<T>` `Map<K,V>` | lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ✅ literal only |
+| `Deque<T>` `PriorityQueue<T>` | lib class | ✅ | ❌ binding only | ✅ `.immutable` variation | ❌ |
+| `ptr<T>` | raw pointer | ✅ | ❌ no rebind only | n/a — use `ptr<const T>` | ✅ fixed address only |
+| `ptr<const T>` | pointer-to-const | ❌ through it | binding: depends | n/a | ✅ fixed address only |
 | `T ?` / `T ! E` | core syntax | variant: ❌ / contents: depends | depends on `T` | follows `T` | ❌ |
 
 ---

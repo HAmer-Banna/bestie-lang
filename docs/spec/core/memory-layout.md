@@ -26,7 +26,7 @@ In a managed runtime, every object has a header. Java's header holds GC mark and
 | ---------------------------------- | ---------------- | ------ |
 | GC mark / age bits | Tracing collector | No garbage collection (`memory.md` §17) |
 | Identity hash | Hash any object by identity | No identity hash. Hashing is a protocol (`Hashable`) over fields |
-| Lock / monitor state | `synchronized` on any object | No per-object monitor. A `Lock` is a value you declare (`std-lib/concurrency.md` §6) |
+| Lock / monitor state | `synchronized` on any object | No per-object monitor. A `Lock` is a value you declare (`lib/concurrency.md` §6) |
 | Class pointer | Run-time type of every object | Only for objects in a `virtual` hierarchy, and only 32 bits (§7) |
 | Allocator chunk header | `free(p)` must find the size | None. Deallocation is **sized** (§10) |
 
@@ -168,7 +168,7 @@ Copying `sizeOf(Base)` bytes of raw memory over a `Derived` object, through `ptr
 
 ### 7.1 Closed world
 
-Bestie does **not** load subtypes at run time. Every `open` or `abstract class` and every subtype that extends it is part of the program when it is linked. A dynamically loaded module cannot extend an `open class` from the host program; a plugin boundary uses FFI and function pointers (`std-api/foreign.md`), not inheritance.
+Bestie does **not** load subtypes at run time. Every `open` or `abstract class` and every subtype that extends it is part of the program when it is linked. A dynamically loaded module cannot extend an `open class` from the host program; a plugin boundary uses FFI and function pointers (`api/foreign.md`), not inheritance.
 
 This rule is what lets the type word be 32 bits, `is` run in constant time, and calls be devirtualized (§7.3).
 
@@ -279,7 +279,7 @@ That works because every deallocation is **sized**: the compiler always knows th
 Consequences:
 
 * An object costs its size rounded up to a size class — no header on top of that.
-* Every `bestie.lib.allocators` allocator follows the same sized interface (`std-lib/allocators.md`). The `Debug` allocator may add redzones around allocations, which is its purpose; it is not the default.
+* Every `bestie.lib.allocators` allocator follows the same sized interface (`lib/allocators.md`). The `Debug` allocator may add redzones around allocations, which is its purpose; it is not the default.
 * Memory obtained from C (`c.malloc`) is returned with C's `free`, never with Bestie's deallocation (`memory.md` §16).
 
 ---
@@ -338,7 +338,7 @@ When contention is known, isolation is written as a **type**: `Isolated<T>` in `
 
 ## 13. `@repr(C)` — The Only Fixed Layout
 
-A type marked `@repr(C)` (`std-api/foreign.md` §5.2) is laid out in declaration order with the target C ABI's padding and alignment. For such a type, `sizeOf == strideOf` (C has no separate stride), no niche is taken from its fields, and the type cannot be part of a `virtual` hierarchy.
+A type marked `@repr(C)` (`api/foreign.md` §5.2) is laid out in declaration order with the target C ABI's padding and alignment. For such a type, `sizeOf == strideOf` (C has no separate stride), no niche is taken from its fields, and the type cannot be part of a `virtual` hierarchy.
 
 `@repr(C)` exists to match a C header. It is not a way to choose a layout for Bestie code.
 
@@ -364,7 +364,7 @@ Two other declarations have a fixed layout by definition, because describing fix
 ## 15. Stability Guarantees
 
 * For a given compiler version and target, the same type always gets the same layout: offsets, size, alignment, stride, niche assignment.
-* Layout is **not** stable across compiler versions or targets. Bytes that leave the process — files, network, shared memory between different builds — go through serialization or a `@repr(C)` type. `bestie.api.ipc` enforces this for shared memory at compile time (`std-api/ipc.md` §8.2).
+* Layout is **not** stable across compiler versions or targets. Bytes that leave the process — files, network, shared memory between different builds — go through serialization or a `@repr(C)` type. `bestie.api.ipc` enforces this for shared memory at compile time (`api/ipc.md` §8.2).
 * Type-word values are stable within one linked program only.
 * Sealed and enum tag values are stable within a compilation unit. Persist an `enum as T` discriminant (`oop.md` §3.3), never a compiler-assigned tag.
 * `virtual` slot order is stable within a linked program.

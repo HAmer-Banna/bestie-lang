@@ -40,8 +40,8 @@ Every build is for one of two kinds of target:
 | Heap | Default size-classed allocator, replaceable (§3.4) | None until the program registers one (§3.4) |
 | `thread` | Available | Compile-time error |
 | `Fiber` | Available | Available once an allocator is registered — fibers need stacks |
-| std-lib | All of it | All of it except what needs a heap, unless one is registered |
-| std-api | All of it | `bestie.api.memory` only, supplied by the platform or a board-support project |
+| lib | All of it | All of it except what needs a heap, unless one is registered |
+| api | All of it | `bestie.api.memory` only, supplied by the platform or a board-support project |
 
 The kind is a property of the target triple: an OS component of `none` is freestanding. Code tests it at compile time:
 
@@ -55,7 +55,7 @@ when (target.freestanding) {
 
 `target.freestanding` and `target.float` (§10) join the `target` object (`constants.md` §1).
 
-A freestanding target is declared in the project manifest (`std-tools/package-manager.md` §4.2):
+A freestanding target is declared in the project manifest (`tools/package-manager.md` §4.2):
 
 ```toml
 [[target]]
@@ -75,7 +75,7 @@ stack-check   = "strict"
 
 ### 3.1 Entry Point
 
-A freestanding executable has no `main`. Its entry is the function the target's `entry` field names, which must be an `export(c)` function (`std-api/foreign.md` §4.3) returning `never`:
+A freestanding executable has no `main`. Its entry is the function the target's `entry` field names, which must be an `export(c)` function (`api/foreign.md` §4.3) returning `never`:
 
 ```bestie
 export(c) fun reset(): never {
@@ -149,10 +149,10 @@ value class BumpHeap impl GlobalAllocator {
 
 Rules:
 
-* The registered binding is a module-level `val` whose type implements `GlobalAllocator` (`std-lib/allocators.md`). Its state lives in atomics or `global<T>` storage (§3.5), because the allocator may be called from any thread or interrupt.
+* The registered binding is a module-level `val` whose type implements `GlobalAllocator` (`lib/allocators.md`). Its state lives in atomics or `global<T>` storage (§3.5), because the allocator may be called from any thread or interrupt.
 * `free` receives the size and alignment the object was allocated with. Deallocation is **sized** everywhere in Bestie (`memory-layout.md` §10), so an allocator never needs a header to find an object's size.
 * At most one `@globalAllocator` per program. On a hosted target, one replaces the default — the usual reason being a trading or game process that wants its own allocator for everything.
-* Code reaches the program's allocator — registered or default — as `heap` from `bestie.lib.allocators` (`std-lib/allocators.md` §4a.3): `heap.create(v)` takes raw memory from the same place `.new()` does.
+* Code reaches the program's allocator — registered or default — as `heap` from `bestie.lib.allocators` (`lib/allocators.md` §4a.3): `heap.create(v)` takes raw memory from the same place `.new()` does.
 * **On a freestanding target with no allocator, any heap allocation is a compile-time error**, reported at the allocating call with the chain that reached it:
 
 ```
@@ -266,7 +266,7 @@ when (target.arch == "riscv64") {
 }
 ```
 
-Larger assembly lives in `.S` files compiled with the project (`std-tools/package-manager.md` §4.5). Symbols cross in both directions through `export(c)` and `foreign` declarations.
+Larger assembly lives in `.S` files compiled with the project (`tools/package-manager.md` §4.5). Symbols cross in both directions through `export(c)` and `foreign` declarations.
 
 ---
 
@@ -274,7 +274,7 @@ Larger assembly lives in `.S` files compiled with the project (`std-tools/packag
 
 ### 5.1 ABI Tags on Definitions
 
-`export(c) fun` defines a function with the C calling convention (`std-api/foreign.md` §4.3). The same position takes the other ABI tags a low-level program needs:
+`export(c) fun` defines a function with the C calling convention (`api/foreign.md` §4.3). The same position takes the other ABI tags a low-level program needs:
 
 | Tag | Use |
 | --- | --- |
@@ -407,7 +407,7 @@ import bestie.lib.allocators.Aligned
 val pml4: global<Aligned<array<uint64>[512], 4096>> = global<Aligned<array<uint64>[512], 4096>>.zeroed()
 ```
 
-`Aligned<T, const A: int>` (`std-lib/allocators.md`) is to alignment what `Isolated<T>` is to cache lines: the cost is in the type, never added by default.
+`Aligned<T, const A: int>` (`lib/allocators.md`) is to alignment what `Isolated<T>` is to cache lines: the cost is in the type, never added by default.
 
 ---
 
@@ -463,7 +463,7 @@ bitfield UartCr1 as uint32 {
 
 Rules:
 
-* `as` names the backing type, as it does on an `enum` (`oop.md` §3.3): `uint8`, `uint16`, `uint32`, or `uint64`. The bitfield **is** that integer: same size, same alignment, no padding. An `MmioRegion<UartCr1>` reads and writes it with one access of the backing width (`std-api/memory.md` §6).
+* `as` names the backing type, as it does on an `enum` (`oop.md` §3.3): `uint8`, `uint16`, `uint32`, or `uint64`. The bitfield **is** that integer: same size, same alignment, no padding. An `MmioRegion<UartCr1>` reads and writes it with one access of the backing width (`api/memory.md` §6).
 * Bit `0` is the least significant bit of the backing integer, independent of byte order.
 * A position is one bit (`at 3`) or an inclusive range (`at 12..=13`). Ranges must lie inside the backing type and may not overlap — both are compile-time errors.
 * A field's type must fit its width: `bool` for one bit; an unsigned integer or range-constrained unsigned type whose range fits; or an `enum as uintN` whose every discriminant fits. When the declared type is wider than the field, the compiler requires a range that fits — `wordLength: uint8 in 0..=1 at 12` — so a value that would not fit cannot reach the field at all (`lang.md` §6.2). Writing a field therefore never needs a run-time check and never silently truncates.

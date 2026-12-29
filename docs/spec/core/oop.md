@@ -203,6 +203,7 @@ enum Status<T> {
 * No mutable state
 * No hidden heap allocation requirement
 * Tag-only enums lower to compact integer tags
+* A payload type may be `void`: `Status<void>.Active(void)` is a variant with an empty payload (`types.md` §8.5)
 * Always thread-safe
 
 #### Explicit Discriminants
@@ -1085,7 +1086,7 @@ Two existing rules do all the work:
 * An `init` declared without `public` is `internal` (§7), so `DbHandle.new(conn)` is already unavailable to another module.
 * Declaring **any** `init` removes the compiler-generated memberwise initializer (§11.4), so there is nothing to suppress separately.
 
-An opaque handle materialized entirely by FFI declares a `private init` with no body reachable from Bestie; the foreign layer produces the value (`std-api/foreign.md`).
+An opaque handle materialized entirely by FFI declares a `private init` with no body reachable from Bestie; the foreign layer produces the value (`api/foreign.md`).
 
 ---
 
@@ -1151,7 +1152,7 @@ class Session {
 }
 ```
 
-Using `T ?` for lazy or conditional fields makes the absent state a first-class part of the type. The caller must handle both present and absent — no accidental null dereference, no silent missing-value bug. Named constructors come from std-lib; `if-let` on `token` needs no import.
+Using `T ?` for lazy or conditional fields makes the absent state a first-class part of the type. The caller must handle both present and absent — no accidental null dereference, no silent missing-value bug. Named constructors come from lib; `if-let` on `token` needs no import.
 
 ---
 

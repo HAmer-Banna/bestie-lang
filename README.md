@@ -121,7 +121,7 @@ Bestie guarantees **C/Zig-class performance** at the core level:
 - Explicit concurrency
 - Minimal runtime
 
-Higher-level frameworks may trade performance for productivity, but never change the core cost model.
+Frameworks built on Bestie may trade performance for productivity, but never change the core cost model.
 
 Bestie's rules also let the compiler do what a C compiler may not: assume no aliasing, use a private calling convention for code no C can call, and pack tags into unused bits. How that turns into faster code and smaller data: [docs/compiler/codegen-advantages.md](docs/compiler/codegen-advantages.md).
 
@@ -132,13 +132,12 @@ Bestie's rules also let the compiler do what a C compiler may not: assume no ali
 Bestie is structured in layers. **The language is all of them**, not core alone:
 
 ```
-core → std-lib → std-api → (optional std-framework)
+core → lib → api
 ```
 
 - **Core** — language structure (syntax, types, ownership, `thread`)
-- **Std-lib** — helpers (collections, `Iterable`/`Comparable`, `map`/`filter`, fibers)
-- **Std-api** — talking to the outside (OS, files, console, HTTP, FFI)
-- **Std-framework** — optional, downloaded with the package manager: `bestie/web`, `bestie/stream`, and `bestie/schedule`, ready at launch, to show that Bestie builds real web servers, streaming pipelines, and scheduled jobs
+- **Lib** — helpers (collections, `Iterable`/`Comparable`, `map`/`filter`, fibers)
+- **Api** — talking to the outside (OS, files, console, HTTP, FFI)
 
 If a helper in lib and a type in api would share a name, **lib wins**. Specs live under `docs/spec/` (`lang.md` is core syntax, not “the whole language”). The platform contract is `docs/platform.md`.
 
@@ -146,21 +145,21 @@ If a helper in lib and a type in api would share a name, **lib wins**. Specs liv
 
 ## 🧩 Build Your Own Frameworks
 
-Bestie ships a small official web framework, not a platform. The ecosystem is meant to be built by its users: **we encourage you to create and publish your own libraries and frameworks** — a Spring-style application framework, an ORM, a DI container, serializers, validators.
+Bestie ships a language, not a framework. The ecosystem is meant to be built by its users: **we encourage you to create and publish your own libraries and frameworks** — a Ktor- or Spring-style application framework, an ORM, a DI container, serializers, validators.
 
-You get the same tools the official framework uses: compile-time reflection and annotation processors written in plain Bestie, generating visible code with no runtime reflection ([`core/metaprogramming.md`](docs/spec/core/metaprogramming.md)), and a package manager to publish them.
+You get the tools to do it: compile-time reflection and annotation processors written in plain Bestie, generating visible code with no runtime reflection ([`core/metaprogramming.md`](docs/spec/core/metaprogramming.md)), and a package manager to publish them. [Effective Bestie](docs/effective-bestie/README.md) has worked designs for a web framework, dependency injection, row mapping, and more, and guides to using the language well.
 
 ---
 
-## ❌ What Bestie is NOT
+## 🧭 What Makes Bestie Different
 
-- Not a garbage-collected language
-- Not a scripting or VM-based runtime language
-- Not a C++ successor or compatibility layer
-- Not a framework-heavy standard distribution — frameworks come from the community
-- Not designed to solve every problem domain
+- **No garbage collector.** Memory is explicit, and the compiler checks that everything owned is freed once.
+- **No virtual machine.** Programs compile straight to machine code, with a runtime small enough for bare metal. A single file still runs directly, like a script.
+- **Its own language, not C++ with fixes.** Bestie keeps the ambition of C++ and leaves its legacy behind. It works with C code directly, so existing libraries stay useful.
+- **Frameworks are your choice.** None is built in or preferred, and yours has the full power of the language.
+- **You decide what to build with it.** Browsers, engines, compilers, and backends come first in the design, but nothing stops you from writing a kernel, a numerical library, or a command-line tool. See [docs/vision.md](docs/vision.md) §1.3.
 
-Bestie is focused: **deterministic, native, explicit, and stable.**
+Bestie is **deterministic, native, explicit, and stable**, whatever you use it for.
 
 ---
 

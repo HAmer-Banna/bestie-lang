@@ -189,9 +189,9 @@ val own first = move this.head ?: return      // head is now absent
 
 ## 6. Absence at the Boundaries
 
-* **FFI.** A C pointer that may be `NULL` is `ptr<T> ?`. Absent is stored as the zero address, so `NULL` crosses in both directions with no conversion (`std-api/foreign.md` §8).
-* **Databases.** SQL `NULL` is absence (`std-api/db.md` §5.2).
-* **Formats.** A missing JSON field decodes to absent when the target field is `T ?`, and is an error otherwise (`std-lib/format.md`).
+* **FFI.** A C pointer that may be `NULL` is `ptr<T> ?`. Absent is stored as the zero address, so `NULL` crosses in both directions with no conversion (`api/foreign.md` §8).
+* **Databases.** SQL `NULL` is absence (`api/db.md` §5.2).
+* **Formats.** A missing JSON field decodes to absent when the target field is `T ?`, and is an error otherwise (`lib/format.md`).
 
 ---
 

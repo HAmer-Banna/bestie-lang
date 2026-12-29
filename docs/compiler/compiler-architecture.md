@@ -323,7 +323,7 @@ Not on fragile text parsing.
 
 Foreign code is handled outside the core language.
 
-* Implemented via `std-api.foreign`
+* Implemented via `api.foreign`
 * Explicit ABI boundaries
 * Explicit ownership contracts
 * No `unsafe` keyword in the language
@@ -407,7 +407,7 @@ The default allocator is size-classed: each class is a run of equal-sized slots,
 
 ## 12a. `const` Collections (Compiler Obligation)
 
-`std-lib/collections.md` §5.2 permits `const Set<T>` and `const Map<K,V>` from a literal. That is a **code-generation obligation**, not an annotation, and it is materially heavier than `const array<T>`:
+`lib/collections.md` §5.2 permits `const Set<T>` and `const Map<K,V>` from a literal. That is a **code-generation obligation**, not an annotation, and it is materially heavier than `const array<T>`:
 
 | Form | What the compiler emits |
 | ---- | ----------------------- |
@@ -419,7 +419,7 @@ Requirements:
 
 * The key type's `hash()` (cited — `lang.md` §27) must be `@pure` and compile-time evaluable for the literal's keys. A key type whose `hash()` is not compile-time evaluable makes the collection ineligible for `const`, and that is a compile-time error naming the key type — never a silent downgrade to a runtime-built collection.
 * The emitted structure is **built at compile time**: the compiler computes the placement itself and writes the finished buckets or nodes into `.rodata`. Nothing is constructed at startup, consistent with the guarantee that a Bestie binary runs no initialization code (`oop.md` §13.1).
-* Because the structure is frozen into the object file, the **representation of a `const` collection is fixed at build time**. Changing the default representation of `Map<K,V>` in a later std-lib release changes what a recompile emits, but never what an already-built binary contains.
+* Because the structure is frozen into the object file, the **representation of a `const` collection is fixed at build time**. Changing the default representation of `Map<K,V>` in a later lib release changes what a recompile emits, but never what an already-built binary contains.
 * The compiler is free to choose a placement strategy the runtime form does not use — perfect hashing is the obvious one, since the key set is fully known and never grows. The observable semantics (lookup result, iteration order where the variation defines one) must match the runtime form exactly.
 
 Duplicate keys or elements in the literal are rejected at compile time (`collections.md` §5.1), so the emitted structure never needs a collision path for cases the source already ruled out.
@@ -431,7 +431,7 @@ Duplicate keys or elements in the literal are rejected at compile time (`collect
 Compiler components are versioned alongside:
 
 ```
-bestie <lang>.<core>.<std-lib>.<std-api>
+bestie <lang>.<core>.<lib>.<api>
 ```
 
 Rules:

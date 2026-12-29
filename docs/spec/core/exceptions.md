@@ -308,7 +308,8 @@ Rules:
 * A function declared `: never` must not have a reachable path that returns. The compiler rejects one that does.
 * A call to a `never` function is a diverging expression, so it satisfies any expected type exactly as `panic` does.
 * Statements after a diverging expression in the same block are **unreachable and a compile-time error**, matching the rule for `break` and `continue` (`lang.md` §13.6).
-* `never` cannot be written as a parameter type, a field type, or a generic argument. There is no value of type `never`, so a binding of that type could never be initialized. `void` is different: it has one value, and it is a valid type argument (`types.md` §8.5).
+* **`T ! never` is `T`.** As an error set, `never` is the empty one: no error can occur, so there is nothing to handle. Generic code that is written for any `E` still says `try`, and it compiles to nothing when `E` is `never`.
+* `never` cannot be written as a parameter type or a field type, and it can be a generic argument in one case only: for a parameter that the declaration uses only as an error set, like `E` in `Stream<T, E>`. There is no value of type `never`, so a binding of that type could never be initialized. `void` is different: it has one value, and it is a valid type argument (`types.md` §8.5).
 
 This is what lets a library express process termination without the compiler having to special-case its name. `bestie.api.os.exit` is an ordinary function; the type says it does not come back.
 

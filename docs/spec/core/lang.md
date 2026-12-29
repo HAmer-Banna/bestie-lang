@@ -27,7 +27,7 @@ fun main() {
 }
 ```
 
-A first program is a function, not a class. Console output talks to the outside world, so it lives in `bestie.api.io` — not in core. Interpolation (`"Hello ${name}"`) is core syntax. See §10 and §11, and `std-api/io.md`.
+A first program is a function, not a class. Console output talks to the outside world, so it lives in `bestie.api.io` — not in core. Interpolation (`"Hello ${name}"`) is core syntax. See §10 and §11, and `api/io.md`.
 
 ---
 
@@ -71,9 +71,9 @@ The core language is **small and sealed**.
 
 Higher-level abstractions live in:
 
-* `std-lib`
-* `std-api`
-* `std-framework`
+* `lib`
+* `api`
+* packages that users publish
 
 The core defines **semantic guarantees**.
 Higher layers provide **convenience and extensibility**.
@@ -131,7 +131,7 @@ Case in Bestie carries facts a reader can check at a glance. For a type, it says
 | Kind | Convention | Examples |
 | ---- | ---------- | -------- |
 | Core built-in types — no import | `lowercase` | `int`, `uint128`, `float16`, `bool`, `char`, `str`, `byte`, `array<T>`, `slice<T>`, `range<T>`, `tuple`, `ptr<T>`, `fn`, `thread`, `global<T>`, `void`, `never` |
-| Every other type — std-lib, std-api, std-framework, user code; classes, protocols, enums, error sets, newtypes, unions, bitfields | `PascalCase` | `List<T>`, `Map<K,V>`, `PriorityQueue<T>`, `Atomic<T>`, `Fiber`, `Decimal128`, `Heap`, `Comparable`, `Ordering`, `IoError`, `Port` |
+| Every other type — lib, api, user code; classes, protocols, enums, error sets, newtypes, unions, bitfields | `PascalCase` | `List<T>`, `Map<K,V>`, `PriorityQueue<T>`, `Atomic<T>`, `Fiber`, `Decimal128`, `Heap`, `Comparable`, `Ordering`, `IoError`, `Port` |
 | Functions, methods, fields, properties, parameters, module-level `val`, local bindings (including a local `const`) | `camelCase` | `toStr`, `createSlice`, `readUnaligned`, `count`, `heap`, `shutdown` |
 | Module-level `const`, and constants on a type | `UPPER_SNAKE_CASE` | `UART_BASE`, `MAX_RETRIES`, `int32.MAX`, `float64.NAN` |
 | Enum variants and error-set members | `PascalCase` | `Ordering.Relaxed`, `IoError.NotFound` |
@@ -144,9 +144,9 @@ Case in Bestie carries facts a reader can check at a glance. For a type, it says
 Rules:
 
 * **Acronyms are words.** `HttpClient`, `IpAddress`, `IoError`, `toUInt8` — never `HTTPClient` or `IOError`.
-* **A value takes its own case, not its type's.** `val ls = List<int>.new()` is camelCase, and so is the module-level `heap` (`std-lib/allocators.md` §4a.3); its type `Heap` is PascalCase.
+* **A value takes its own case, not its type's.** `val ls = List<int>.new()` is camelCase, and so is the module-level `heap` (`lib/allocators.md` §4a.3); its type `Heap` is PascalCase.
 * **A module-level `val` is camelCase like any other `val`.** It is a binding with storage, and it may hold state that changes, such as an `Atomic<T>` or a `global<T>`. Only a `const` is a fixed value the compiler can substitute at each use (§4.1), and only a `const` is written in capitals.
-* **Promotion keeps the name stable.** A type that moves between layers keeps its spelling except for this one rule; that is why std-lib types are PascalCase even when used everywhere — they need an import, and the case says so.
+* **Promotion keeps the name stable.** A type that moves between layers keeps its spelling except for this one rule; that is why lib types are PascalCase even when used everywhere — they need an import, and the case says so.
 
 #### 3.1.4 Reserved Words
 
@@ -172,7 +172,7 @@ var         when        while       _
 | `fn` | function-type prefix (`fn`, `fn[]`, `foreign fn`) | `fp.md` §6.1 |
 | `type` | newtype declaration, `type X as Y` | §6.1 |
 | `errors` | error-set declaration, `errors X { … }` or `errors X = A \| B` | `exceptions.md` §2.1, §3.1 |
-| `foreign` | before `fun`, `val`, `var`, or `fn`, with an optional ABI tag | `std-api/foreign.md` §4, `freestanding.md` §6.2, `fp.md` §6.6 |
+| `foreign` | before `fun`, `val`, `var`, or `fn`, with an optional ABI tag | `api/foreign.md` §4, `freestanding.md` §6.2, `fp.md` §6.6 |
 | `data` · `value` | before `class` | `oop.md` §3.1, §3.2 |
 | `open` · `abstract` | before `class` | `oop.md` §3.5, §3.6 |
 | `immutable` | before `class`; collection variation | `immutability.md` §2 |
@@ -180,8 +180,9 @@ var         when        while       _
 | `override` | before `fun` in a class body | `oop.md` §6 |
 | `absent` | expression position where a `T ?` is expected | `absence.md` §2 |
 | `processor` | before `fun` | `metaprogramming.md` §3 |
-| `export` | before `fun` or a module-level `val`, with an ABI tag | `std-api/foreign.md` §4.3, `freestanding.md` §5 |
+| `export` | before `fun` or a module-level `val`, with an ABI tag | `api/foreign.md` §4.3, `freestanding.md` §5 |
 | `asm` | expression, or module-level declaration | `freestanding.md` §4 |
+| `stored` | before a type parameter, `<stored T>` | §7.1 |
 | `union` | type declaration | `freestanding.md` §7.1 |
 | `bitfield` · `at` | type declaration · bit position inside one | `freestanding.md` §7.2 |
 
@@ -274,6 +275,7 @@ const BUFFER_SIZE: int = MAX_CONNECTIONS * 64   // other consts allowed
 * Literals (`42`, `3.14`, `"hello"`, `true`)
 * Other `const` values
 * Arithmetic on `const` values — evaluated at compile time
+* `ptr<T>.fromAddr(u)` with a `const` address — a pointer to a fixed location (`memory.md` §8.7)
 * `@pure` function calls where all arguments are `const` — the call is evaluated at compile time and the result becomes the constant's value
 
 **Valid scopes:**
@@ -282,7 +284,7 @@ const BUFFER_SIZE: int = MAX_CONNECTIONS * 64   // other consts allowed
 | ----- | -------- |
 | Module level | Placed in `.rodata`. If never addressed (no `ptr` to it), inlined as an immediate operand everywhere — zero memory access. |
 | Class / protocol body | Same as module level; scoped to the type namespace. |
-| Function body (local const) | Always inlined as an immediate — no stack slot allocated, no load instruction emitted. |
+| Function body (local const) | Same as module level; the name is local. No stack slot in either case, so a pointer to it stays valid after the function returns. |
 
 **Invalid:**
 
@@ -291,7 +293,7 @@ const BUFFER_SIZE: int = MAX_CONNECTIONS * 64   // other consts allowed
 
 **Object file behavior:**
 
-A `const` that is never taken by address compiles to **zero bytes of data** — the value is substituted as an immediate operand at every use site. When its address is taken, it occupies a single slot in `.rodata` shared across the entire binary.
+A `const` that is never taken by address compiles to **zero bytes of data** — the value is substituted as an immediate operand at every use site. When its address is taken, it occupies a single slot in `.rodata` shared across the entire binary. `MAX_CONNECTIONS.address()` is a `ptr<const int>`: a constant can be handed to any function that takes a `ptr<const T>`, C functions included, without first copying it into a variable.
 
 ```bestie
 // function-level const: inline into every use, no stack frame impact
@@ -316,7 +318,7 @@ Properties:
 * Preferred default
 * Encourages value-oriented programming
 
-**File-level `val` must have an immutable type** — a naturally immutable type (§4.2 of `immutability.md`), an `immutable class`, or an `immutable` collection variation. `var` is forbidden at file scope entirely (§4.3), so this closes the remaining path to shared mutable module state: a file-level `val List<int>` would be a rebinding-proof name pointing at a freely mutable object visible to every function in the file.
+**File-level `val` must have an immutable type** — a naturally immutable type (`immutability.md` §3), an `immutable class`, or an `immutable` collection variation. The built-in storage types `Atomic<T>` and `global<T>` are allowed too, because every access to them is explicit, and so is a `ptr<T>`, whose address is fixed. `var` is forbidden at file scope entirely (§4.3), so this closes the remaining path to shared mutable module state: a file-level `val List<int>` would be a rebinding-proof name pointing at a freely mutable object visible to every function in the file.
 
 ```bestie
 val limits : List<int>.immutable = ...   // ✅ mutation API unavailable
@@ -324,10 +326,10 @@ val cache  : List<int>           = ...   // ❌ file-level val must be immutable
 ```
 
 > **Two axes of `val` — binding vs. field.** The `val` keyword is used in two distinct positions, and they mean different things:
-> * **`val` binding** (`val x = ...`) — the *binding* cannot be rebound. It says nothing about whether the storage it designates is writable; that depends on the type. Notably, taking `.address()` of a `val T` binding yields a **mutable** `ptr<T>`, because the binding designates writable storage (see `core/memory.md` §8.3 and §10.1.2).
+> * **`val` binding** (`val x = ...`) — the *binding* cannot be rebound. For a value type the binding *is* the value, so the value is frozen as well, and `.address()` gives a `ptr<const T>`. For a `class` the binding only names the object: the object can still change, and `.address()` gives a `ptr<T>` (`core/memory.md` §8.3).
 > * **`val` field** (`val name: str` in a class / `data class` body) — the *field* itself cannot be mutated after construction. Field-level immutability is defined in `core/oop.md` (field declarations and accessors) and summarized per type in `core/immutability.md`.
 >
-> In short: a `val` binding means "this name cannot be rebound"; a `val` field means "this field cannot be mutated." The keyword is the same; the axis is different.
+> In short: a `val` binding means "this name cannot be rebound"; a `val` field means "this field cannot be mutated." The keyword is the same; the axis is different. Neither can be bypassed by taking an address.
 
 > For a complete per-type breakdown of what `val`, `immutable`, and `const` each prevent, see `core/immutability.md`.
 
@@ -549,7 +551,7 @@ Primitive value types map directly to machine types:
 
 `double` does not exist. Use `float64`.
 
-**There are no width modifiers.** Bestie has no `long`, `short`, `long long`, `unsigned`, or `long double`: every name states its width, so it means the same thing on every target. C's `long` is 64 bits on Linux and 32 on Windows; `int64` is 64 bits everywhere. C's platform-dependent types exist only at the C boundary, as `c.long` and its relatives (`std-api/foreign.md` §5.4).
+**There are no width modifiers.** Bestie has no `long`, `short`, `long long`, `unsigned`, or `long double`: every name states its width, so it means the same thing on every target. C's `long` is 64 bits on Linux and 32 on Windows; `int64` is 64 bits everywhere. C's platform-dependent types exist only at the C boundary, as `c.long` and its relatives (`api/foreign.md` §5.4).
 
 **`int` and `uint` — pointer-sized by design:**
 
@@ -666,7 +668,7 @@ Bestie uses the **binding's declared type** to resolve what a `{...}` or `{k: v,
 
 `{1, 2, 3}` without a type annotation is always an `array<int>`, never a `List` or `Set`. This is intentional: the default is the most efficient, lowest-overhead form.
 
-A key-value literal infers `Map<K,V>` in its **default representation**. Core fixes that the type is `Map<K,V>` and that `K` must satisfy the cited `hash()` (§27); *which* representation is the default, and what other representations exist, is `bestie.lib.collections`' decision — see `std-lib/collections.md` §3.1. Core does not name the variation menu, so lib can extend it without a language change.
+A key-value literal infers `Map<K,V>` in its **default representation**. Core fixes that the type is `Map<K,V>` and that `K` must satisfy the cited `hash()` (§27); *which* representation is the default, and what other representations exist, is `bestie.lib.collections`' decision — see `lib/collections.md` §3.1. Core does not name the variation menu, so lib can extend it without a language change.
 
 #### Explicit disambiguation
 
@@ -679,7 +681,7 @@ val c : Set<int>     = {1, 2, 3}        // Set<int>     — explicit (deduplicat
 val d : Deque<int>   = {1, 2, 3}        // Deque<int>   — explicit
 
 val e = {1: "a", 2: "b"}               // Map<int,str> — default representation
-val f : Map<int,str>.linked = {1: "a"} // explicit variation (see std-lib/collections.md)
+val f : Map<int,str>.linked = {1: "a"} // explicit variation (see lib/collections.md)
 ```
 
 The annotation drives the entire resolution — no ambiguity, no implicit coercion between types.
@@ -898,7 +900,19 @@ Rules:
 * All constraints are AND semantics — every constraint must be satisfied
 * Violations are **compile-time errors**
 * No runtime dispatch introduced — still fully monomorphized
-* `void` is a valid type argument, so one generic function covers callables that return a value and callables that return nothing. The exception is a parameter whose values must have an address; `types.md` §8.5 gives the rule
+* `stored T` — `T` may be any type except `void`. `stored` goes before the name, as `const` does for a value parameter (§7.2), and applies to that one parameter: `<K impl Hashable, stored V>`. A parameter with an `impl` or `ext` constraint does not take it, because `void` satisfies neither
+
+**`void` as a type argument.** A plain `<T>` accepts `void`, so one generic function covers callables that return a value and callables that return nothing. `void` is refused when the declaration stores or points at `T` (`ptr<T>`, `slice<T>`, `List<T>`, …), when `T` has an `impl` or `ext` constraint, or when it is declared `stored T`:
+
+```bestie
+fun <R, F impl fn() -> R> timed(label: str, f: F): R    // R may be void
+class Task<R> { var result: R ? }                       // R may be void
+class Buffer<T> { val data: ptr<T> }                    // T may not: ptr<void> does not exist
+fun <T impl Comparable> max(a: T, b: T): T              // T may not: void implements no protocol
+class Cell<stored T> { var value: T }                   // T may not: the author says so
+```
+
+The full rules, including `enum`, `ptr`, and constraints, are in `types.md` §8.5.
 
 #### Parameters that appear only in a constraint
 
@@ -923,7 +937,7 @@ Rules:
 * A cycle among constraints (`<A impl P<B>, B impl Q<A>>`) is a compile-time error, not a fixpoint search.
 * An argument-less call site that leaves a parameter unconstrained requires an explicit type argument; the compiler never guesses a default.
 
-This is the mechanism that makes generic collection code practical. Because collection variations are invariant (`std-lib/collections.md` §3.3), `fun sum(xs: List<int>)` accepts array-backed lists only; `fun <C impl Iterable<int>> sum(xs: C)` accepts every variation, plus `array<int>`, `slice<int>`, and `range<int>`.
+This is the mechanism that makes generic collection code practical. Because collection variations are invariant (`lib/collections.md` §3.3), `fun sum(xs: List<int>)` accepts array-backed lists only; `fun <C impl Iterable<int>> sum(xs: C)` accepts every variation, plus `array<int>`, `slice<int>`, and `range<int>`.
 
 ### 7.2 Compile-Time Value Parameters — `const N: int`
 
@@ -1274,7 +1288,7 @@ Anything else is a compile-time error:
 error: 'Foo' is not iterable — 'for/in' requires a 'fun iterator()' whose result has 'fun next(): T ?' or 'fun next(): T ? ! E'
 ```
 
-**Where the protocols live.** The named protocols `Iterable<T>` and `Iterator<T>` are declared in `bestie.lib.utils`, and every std-lib collection implements them. Core does not need that import to compile a `for` loop — it requires the *shape* above, and a lib protocol is one way to have it. But because core names `iterator()` and `next()` here, **those two method names are frozen** (in both the infallible and fallible shapes): they are part of the language contract and cannot be renamed or removed while the loop keyword exists (see §27). Everything else about `Iterable` / `Iterator` remains lib's to evolve.
+**Where the protocols live.** The named protocols `Iterable<T>` and `Iterator<T>` are declared in `bestie.lib.utils`, and every lib collection implements them. Core does not need that import to compile a `for` loop — it requires the *shape* above, and a lib protocol is one way to have it. But because core names `iterator()` and `next()` here, **those two method names are frozen** (in both the infallible and fallible shapes): they are part of the language contract and cannot be renamed or removed while the loop keyword exists (see §27). Everything else about `Iterable` / `Iterator` remains lib's to evolve.
 
 This is the general rule for core: core defines what its syntax *means*, lib supplies types that satisfy it.
 
@@ -1612,7 +1626,7 @@ Mechanisms:
 
 There is no second, named spelling. `T ?` and `T ! E` are the only forms — Bestie does not also ship `option<T>` / `result<T,E>` types, because two vocabularies for one representation is exactly the duplication the syntax exists to avoid.
 
-See `absence.md`, `exceptions.md`, `types.md` §8.3–8.4, and `std-lib/utils.md`.
+See `absence.md`, `exceptions.md`, `types.md` §8.3–8.4, and `lib/utils.md`.
 
 ---
 
@@ -1640,7 +1654,7 @@ val y = x + 1   // release: y = -128
                 // debug:   runtime trap
 ```
 
-Build mode is one of `debug`, `release`, or `safe` (`exceptions.md` §4.2). Core defines what each mode means; the toolchain decides which one is active for a given build — see `std-tools` and `modules-and-packaging.md` §3.2 for how a project selects it. No per-expression overhead in release.
+Build mode is one of `debug`, `release`, or `safe` (`exceptions.md` §4.2). Core defines what each mode means; the toolchain decides which one is active for a given build — see `tools` and `modules-and-packaging.md` §3.2 for how a project selects it. No per-expression overhead in release.
 
 ### 22.3 Explicit Overflow Operators
 
@@ -2014,7 +2028,7 @@ The warning is advisory, not an error: a runtime `switch` over `target.os` is st
 
 Core may **name** a type or method that is declared in `bestie.lib` or `bestie.api` — the same way C's `sizeof` yields a `size_t` that is declared in `stddef.h`. Doing so does not move that symbol into core, and it does not make the package part of core.
 
-What it does do is **freeze the name**. A symbol that a normative core rule depends on cannot be renamed or removed while that rule exists, because renaming it would change what a keyword or an operator means. This is the mechanism behind `platform.md` §12: citation is what separates the parts of std-lib that are permanent from the parts that are freely deprecatable.
+What it does do is **freeze the name**. A symbol that a normative core rule depends on cannot be renamed or removed while that rule exists, because renaming it would change what a keyword or an operator means. This is the mechanism behind `platform.md` §12: citation is what separates the parts of lib that are permanent from the parts that are freely deprecatable.
 
 ### 27.1 The list
 
@@ -2041,7 +2055,7 @@ What it does do is **freeze the name**. A symbol that a normative core rule depe
 **Not frozen:**
 
 * Everything else about the declaring protocol or type. `Iterable<T>` may gain methods; `List<T>` may gain variations and operations; `Comparable<T>` may grow helpers. Additive change is always allowed.
-* Any symbol **not** on this list. `Arena`, `FixedBuffer`, `Matrix<T>`, `StringBuilder`, `Channel<T>`, every algorithm and every codec — none is cited by a core rule, so all of them may be deprecated and removed under the ordinary std-lib policy.
+* Any symbol **not** on this list. `Arena`, `FixedBuffer`, `Matrix<T>`, `StringBuilder`, `Channel<T>`, every algorithm and every codec — none is cited by a core rule, so all of them may be deprecated and removed under the ordinary lib policy.
 
 That asymmetry is the point. `ptr<T>` and `Iterator.next()` are permanent because core depends on them by name. `Arena` is not, and can be dropped in a later release without touching the language.
 
@@ -2058,5 +2072,5 @@ The compiler resolves every cited symbol from the declaring package with no impo
 A cited symbol that is missing or has the wrong shape is a **toolchain error**, not a user error:
 
 ```
-error: standard library is incompatible — 'Iterator.next' not found or has an unexpected signature
+error: bestie.lib is incompatible — 'Iterator.next' not found or has an unexpected signature
 ```

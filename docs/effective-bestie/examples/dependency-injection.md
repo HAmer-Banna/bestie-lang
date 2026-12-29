@@ -1,0 +1,105 @@
+# Example: Dependency Injection
+
+> **An example, not part of Bestie.** It shows how to build this with public features; see the [index](../README.md).
+
+Dependency injection means that a class receives what it needs instead of creating it. In Bestie that needs no framework: dependencies are fields, and `new` fills them.
+
+## 1. By Hand
+
+```bestie
+protocol UserRepository {
+    fun find(id: int): User ?
+}
+
+class SqlUserRepository impl UserRepository {
+    val ref db: DbConnection
+    fun find(id: int): User ? { … }
+}
+
+class UserService {
+    val ref users:  UserRepository
+    val ref mailer: Mailer
+}
+
+fun main() {
+    val own db      = connect(databaseUrl()) catch |e| panic(e.toStr())
+    val own users   = SqlUserRepository.new(db: db)
+    val own mailer  = Mailer.new(smtpConfig())
+    val own service = UserService.new(users: users, mailer: mailer)
+    …
+}
+```
+
+* `main` **owns** the objects, and the classes refer to them with `ref`. It is visible who frees what.
+* Order is checked: a dependency must exist before it is used.
+* A test builds `UserService` with a `FakeUserRepository`, and needs nothing else.
+
+**Start here, and stay here while `main` is readable.** Twenty lines of wiring that anyone can follow are better than a container that hides them.
+
+## 2. A Generated Container
+
+When the wiring is long and mechanical, a processor (`core/metaprogramming.md` §3.2) can write it. Two annotations are enough:
+
+```bestie
+annotation Component(provides: str = "")     // the protocol this class stands for, if any
+
+@Component(provides = "UserRepository")
+class SqlUserRepository impl UserRepository {
+    val ref db: DbConnection
+    …
+}
+
+@Component
+class Mailer {
+    val ref config: SmtpConfig
+}
+
+@Component
+class UserService {
+    val ref users:  UserRepository
+    val ref mailer: Mailer
+}
+```
+
+An aggregate processor reads every `@Component` class in the module. Each `ref` field is a dependency. The processor sorts the classes so that dependencies come first, and emits one ordinary class:
+
+```bestie
+// @generated — shown by `bestie expand`
+
+class Components {
+    val own users:   SqlUserRepository
+    val own mailer:  Mailer
+    val own service: UserService
+
+    init(db: DbConnection, config: SmtpConfig) {
+        this.users   = SqlUserRepository.new(db: db)
+        this.mailer  = Mailer.new(config: config)
+        this.service = UserService.new(users: this.users, mailer: this.mailer)
+    }
+}
+```
+
+```bestie
+val own app = Components.new(db: db, config: smtp)
+defer app.freeDeep()                    // frees in reverse order: service first
+```
+
+**What no component provides becomes a parameter.** `DbConnection` and `SmtpConfig` are not components, so the container asks for them, and forgetting one is an ordinary compile-time error in `main`.
+
+The processor reports, at the user's annotation:
+
+* two components that provide the same protocol
+* a cycle, with the path: `A → B → A`
+* a `provides` name that no field uses
+
+## 3. What Changes from Spring
+
+| Spring | Here |
+| ------ | ---- |
+| Scans the classpath at startup | Reads one module's declarations at compile time; another module is listed explicitly |
+| Creates objects by reflection | Calls `new` |
+| A missing bean fails when the program starts | A missing dependency does not compile |
+| `@Singleton`, `@Scoped`, `@Transient` | One object per container. An object per request is a local variable in the handler |
+| `container.get(UserService)` | `app.service` — a field |
+
+There is no lookup by type or by name at run time, so the container cannot become a hidden global.

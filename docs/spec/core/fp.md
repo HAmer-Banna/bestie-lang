@@ -374,7 +374,7 @@ Java uses `null` for three different jobs, all spelled `x = null`. Bestie gives 
 | --- | ---- | ------ |
 | This slot may be empty | `Node next;` … `next = null` | The type says so: `var own next: Node ?`, emptied with `absent` |
 | Take the value out and leave the slot empty | `Node n = head; head = null;` | `val own n = move this.head` — the place becomes `absent` (`memory.md` §5.2.1) |
-| This sequence holds fewer than its capacity | `arr[i] = null`, then skip nulls | Keep a count and view `arr[..count]`, or use `Bounded<T, N>` (`std-lib/collections.md` §2b) |
+| This sequence holds fewer than its capacity | `arr[i] = null`, then skip nulls | Keep a count and view `arr[..count]`, or use `Bounded<T, N>` (`lib/collections.md` §2b) |
 
 **The end of a linked list** is an absent link. `own Node ?` costs nothing over C: the zero address is a niche of `own T`, so the field is one pointer, and the compiler tests it exactly as C tests `NULL` (`memory-layout.md` §11). The program, though, can never read that zero address:
 
@@ -443,7 +443,7 @@ There is no null literal. There is no nullable type. There is no way to write nu
 
 `ptr<T>` is Bestie's raw, low-level pointer for direct memory operations. It is **never the zero address** (`memory.md` §8.7):
 
-* Every way to make a `ptr<T>` either targets live storage (`.address()`) or checks for zero (`ptr<T>.fromAddr(u)` returns `ptr<T> ?`)
+* Every way to make a `ptr<T>` either targets live storage (`.address()`) or checks for zero (`ptr<T>.fromAddr(u)` rejects a zero constant at compile time and returns `ptr<T> ?` for a run-time address)
 * A pointer that may be missing is `ptr<T> ?` — one word, with absent stored as zero, exactly as C stores `NULL`
 * There is no zero test on `ptr<T>`, and no "null pointer" to name
 
@@ -457,13 +457,13 @@ A library written in Bestie is structurally incapable of introducing null. It ca
 
 ### 4.4 FFI / Foreign C Libraries
 
-C functions that return nullable pointers are mapped to `ptr<T> ?` at the FFI boundary. `ptr<T> ?` stores absent as the zero address, so C `NULL` *is* absent, with no conversion. The `null` keyword is not used in the foreign function declaration — see `std-api/foreign.md` §8.
+C functions that return nullable pointers are mapped to `ptr<T> ?` at the FFI boundary. `ptr<T> ?` stores absent as the zero address, so C `NULL` *is* absent, with no conversion. The `null` keyword is not used in the foreign function declaration — see `api/foreign.md` §8.
 
 ---
 
 ### 4.5 The Structural Guarantee
 
-No code path in a Bestie program — core, std-lib, third-party, or FFI wrapper — can return a value typed as something the caller must null-check. Every absent case is `T ?`, handled at the call site through `?:`, `?.`, `if`-let, or `while`-let (`absence.md` §3). The compiler enforces this exhaustively.
+No code path in a Bestie program — core, lib, third-party, or FFI wrapper — can return a value typed as something the caller must null-check. Every absent case is `T ?`, handled at the call site through `?:`, `?.`, `if`-let, or `while`-let (`absence.md` §3). The compiler enforces this exhaustively.
 
 ---
 
@@ -558,7 +558,7 @@ A **callable** is anything that can be called with `f(args)`. Bestie has one for
 | `fn[](T) -> R` | 2 words | Yes, by address | No — a view, like `slice<T>` | Indirect | A non-generic parameter that accepts any callable, including capturing lambdas; synchronous C callbacks (§6.4) |
 | `foreign fn(T) -> R` | 1 word | No | Anywhere | Indirect, C ABI | A C function pointer (§6.6, `memory.md` §8.9) |
 
-A heap-owned callable that can be stored in a field or a collection and carries captures — Kotlin's `(T) -> R`, C++'s `std::function` — is **not** a core type. It costs an allocation, so it lives in `bestie.lib.functional` as `Closure<fn(T) -> R>` (`std-lib/functional.md`), built from the generic form, the function pointer `fn`, and `ptr<T>` (`vision.md` Rule 4). Creating one is a named `.new()`.
+A heap-owned callable that can be stored in a field or a collection and carries captures — Kotlin's `(T) -> R`, C++'s `std::function` — is **not** a core type. It costs an allocation, so it lives in `bestie.lib.functional` as `Closure<fn(T) -> R>` (`lib/functional.md`), built from the generic form, the function pointer `fn`, and `ptr<T>` (`vision.md` Rule 4). Creating one is a named `.new()`.
 
 ### 6.1 The `fn` Prefix Is Required
 
@@ -641,12 +641,12 @@ The context word is the **address of the callable value itself** — the lambda'
 
 Because the context points into the caller's storage, `fn[]` follows exactly the **view rules of `slice<T>`** (`types.md` §6, `memory.md` §13):
 
-* It **cannot be stored** in a field, a collection element, or a module-level binding.
+* It **cannot be stored** in a field, a collection element, or a module-level binding. A lambda or tuple that holds one is itself a view (`types.md` §6).
 * It **cannot outlive** the callable it views. It may be passed into calls and bound to locals; it cannot be returned, except a `fn[]` parameter returned unchanged.
 * It cannot be sent across threads.
 * `fn[](T) -> R ?` is still two words: the code word's zero address is the niche.
 
-These are the same checks the compiler already performs for slices, so `fn[]` adds no new analysis. To keep a capturing callable beyond the call, store it as a generic `F` (§6.5) or allocate a `Closure` (`std-lib/functional.md`).
+These are the same checks the compiler already performs for slices, so `fn[]` adds no new analysis. To keep a capturing callable beyond the call, store it as a generic `F` (§6.5) or allocate a `Closure` (`lib/functional.md`).
 
 ### 6.5 Generic Callables — `<F impl fn(T) -> R>`
 
@@ -685,7 +685,7 @@ b.onClick()                  // direct call; the capture lives inside b
 
 ### 6.6 `foreign fn(T) -> R` — C Function Pointers
 
-`foreign fn(T) -> R` is one word, a code address with the **C calling convention**. It is the type of every C function pointer: a callback a C library takes, a symbol loaded at run time, an entry in a vector table. Its parameter and return types must be C-representable (`std-api/foreign.md` §5).
+`foreign fn(T) -> R` is one word, a code address with the **C calling convention**. It is the type of every C function pointer: a callback a C library takes, a symbol loaded at run time, an entry in a vector table. Its parameter and return types must be C-representable (`api/foreign.md` §5).
 
 ```bestie
 foreign fun atexit(handler: foreign fn() -> void): int32
@@ -694,7 +694,7 @@ fun flushLogs() { ... }
 atexit(flushLogs)          // the compiler emits flushLogs with the C convention
 ```
 
-A named function, local function, or non-capturing lambda converts to `foreign fn` when its signature is C-representable; the compiler emits a C-ABI entry point for it (no exported symbol is created). A `foreign fn` is called directly, `cb(x)`, with the trust of any `foreign fun` call. A C function pointer that may be `NULL` is `foreign fn(T) -> R ?` (`std-api/foreign.md` §8). The raw-address operations are in `memory.md` §8.9; callbacks with a user-data argument are in `std-api/foreign.md` §9.
+A named function, local function, or non-capturing lambda converts to `foreign fn` when its signature is C-representable; the compiler emits a C-ABI entry point for it (no exported symbol is created). A `foreign fn` is called directly, `cb(x)`, with the trust of any `foreign fun` call. A C function pointer that may be `NULL` is `foreign fn(T) -> R ?` (`api/foreign.md` §8). The raw-address operations are in `memory.md` §8.9; callbacks with a user-data argument are in `api/foreign.md` §9.
 
 ### 6.7 Types That Implement `fn(T) -> R`
 
@@ -859,6 +859,8 @@ Rules:
 * The value is copied into the lambda at the point of creation
 * The capture is immutable — it cannot be reassigned inside the lambda
 * Only copyable types can be copy-captured (`memory.md` §6.1). A `class` cannot: capture it with `[move x]` or by address (`[x = x.address()]`)
+* Capturing a `slice<T>` copies its two words, not the elements. The lambda is then itself a view: it can be called and passed on, but it cannot be stored in a `class`, passed to an `own` parameter, or used after the slice's source is gone (`types.md` §6)
+* Capturing a `slice<var T>` hands its exclusive access to the lambda until the lambda's last use
 
 ### 7.6 Mutable Capture — `[var x]`
 
@@ -925,7 +927,7 @@ Rules:
 
 * Lambdas never heap-allocate. A lambda value is its captures, laid out like a `value class` with those fields.
 * Where the value lives is where it is bound: a local, a field, a temporary in an argument list.
-* Heap allocation for callables is a named library call, `Closure<…>.new(…)` (`std-lib/functional.md`).
+* Heap allocation for callables is a named library call, `Closure<…>.new(…)` (`lib/functional.md`).
 * Environment-style closures (shared outer frames, heap-allocated upvalues) are **not part of the core language**.
 
 ---
@@ -1145,7 +1147,7 @@ fun <A, B, C, F impl fn(B) -> C, G impl fn(A) -> B> compose(f: F, g: G): Compose
     Composed.new(f: f, g: g)
 ```
 
-`compose(f, g)(x)` is two direct calls, inlined. `compose` is declared in `bestie.lib.functional` (`std-lib/functional.md`); core provides only the pieces. No implicit currying or composition exists.
+`compose(f, g)(x)` is two direct calls, inlined. `compose` is declared in `bestie.lib.functional` (`lib/functional.md`); core provides only the pieces. No implicit currying or composition exists.
 
 ---
 
@@ -1163,7 +1165,7 @@ addN(3)
 
 A `bind(...)` form would have been a second spelling for exactly this, with the capture hidden behind a call instead of written in a `[...]` list. The lambda states its captures at the creation site, which is the property §7.4 exists to protect, and it specializes identically when the captured value is a compile-time constant.
 
-To keep a partially applied function beyond the current scope, store the lambda in a generic field (§6.5) or allocate a `Closure` (`std-lib/functional.md`).
+To keep a partially applied function beyond the current scope, store the lambda in a generic field (§6.5) or allocate a `Closure` (`lib/functional.md`).
 
 ---
 

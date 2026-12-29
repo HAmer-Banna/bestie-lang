@@ -30,7 +30,7 @@ The Bestie module system is governed by the following rules:
 There is **one model** for:
 
 * Core
-* Std-lib
+* Lib
 * User code
 
 ---
@@ -69,8 +69,8 @@ bestie run hello.bst
 In this mode:
 
 * Core language is available
-* Std-lib is available
-* No `std-api` is implicitly available
+* Lib is available
+* No `api` is implicitly available
 * No external dependencies are allowed
 
 This supports:
@@ -114,7 +114,7 @@ Example:
 [project]
 name = "acme/order-service"
 version = "1.0.0"
-bestie = "1.2"                 # toolchain: language, compiler, std-lib, std-api
+bestie = "1.2"                 # toolchain: language, compiler, lib, api
 
 [[target]]
 name = "order-service"
@@ -122,7 +122,7 @@ kind = "executable"
 
 [dependencies]
 "acme/money" = "2.1"
-"bestie/web" = "1.5"
+"acme/web" = "1.5"
 ```
 
 Rules:
@@ -130,9 +130,9 @@ Rules:
 * A project may contain multiple modules
 * A module may belong to exactly one project
 * A project is also the unit that is **versioned and published**. Bestie calls it a *project*, never a *package*, because "package" already means a namespace (§5)
-* `std-lib` and `std-api` are never listed as dependencies — the `bestie` toolchain version selects them
+* `lib` and `api` are never listed as dependencies — the `bestie` toolchain version selects them
 
-The full manifest format, dependency resolution, and the `bestie` tool are specified in `std-tools/package-manager.md`.
+The full manifest format, dependency resolution, and the `bestie` tool are specified in `tools/package-manager.md`.
 
 ---
 
@@ -343,12 +343,11 @@ import bestie.lib.math
 import payments
 ```
 
-This is the form used for std-lib, std-api, and std-framework modules:
+This is the form used for lib and api modules:
 
 ```bestie
 import bestie.lib.<library>
 import bestie.api.<api>
-import bestie.framework.<framework>
 ```
 
 **Package import declaration** — the path names a package that is not itself a module. The last path segment is bound as a qualifier; members stay qualified:
@@ -480,13 +479,13 @@ There is:
 
 ### 13.1 What a Project Can Produce
 
-A project declares one or more **targets** (`std-tools/package-manager.md` §4.2). Each target is one of four kinds:
+A project declares one or more **targets** (`tools/package-manager.md` §4.2). Each target is one of four kinds:
 
 | Kind | Produces | Consumed by | Interface |
 | ---- | -------- | ----------- | --------- |
 | `executable` | A native program | The OS | `main` |
 | `library` | Nothing on its own — it is **source** plus its module descriptors | Other Bestie projects, which compile it | The module's `exports` (§7) |
-| `staticlib` | `.a` / `.lib` | C, C++, Rust, Zig, any C-ABI linker | `export(c)` functions only (`std-api/foreign.md` §4.3) |
+| `staticlib` | `.a` / `.lib` | C, C++, Rust, Zig, any C-ABI linker | `export(c)` functions only (`api/foreign.md` §4.3) |
 | `dynlib` | `.so` / `.dylib` / `.dll` | The same, at load time — or `openLibrary` at run time | `export(c)` functions only |
 
 Bestie code reaches other Bestie code as a **`library`**: published and consumed as source. `staticlib` and `dynlib` exist to give **other languages** a Bestie implementation behind a C interface.
@@ -526,9 +525,9 @@ Properties:
 | Windows | system DLLs (`kernel32`, `ucrt`), dynamic | static CRT |
 | Freestanding | none | n/a |
 
-**Native C libraries** used through `foreign fun` are linked as the project declares in `[native]` (`std-api/foreign.md` §11.1) — statically or dynamically, chosen per library and never implied.
+**Native C libraries** used through `foreign fun` are linked as the project declares in `[native]` (`api/foreign.md` §11.1) — statically or dynamically, chosen per library and never implied.
 
-**Loading code at run time** is never implicit. A program that needs plugins opens a `dynlib` explicitly with `openLibrary` (`std-api/foreign.md` §11.2) and calls its `export(c)` functions.
+**Loading code at run time** is never implicit. A program that needs plugins opens a `dynlib` explicitly with `openLibrary` (`api/foreign.md` §11.2) and calls its `export(c)` functions.
 
 This enables:
 
@@ -559,7 +558,7 @@ Optional compile-time metadata:
 REPL operates in a **virtual module**:
 
 * No exports
-* No imports except core and std-lib
+* No imports except core and lib
 * Incremental compilation
 
 REPL semantics match the language model.

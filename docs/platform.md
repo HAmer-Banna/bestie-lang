@@ -61,30 +61,31 @@ Bestie is structured in layers. **The language is the layers together**, not cor
 
 ```
 
-core → std-lib → std-api → (optional std-framework)
+core → lib → api
 
 ```
 
 | Layer | Role | Change appetite |
 | ----- | ---- | --------------- |
 | **Core** | Language **structure**: `class`, `fun`, `if`, `own`/`ref`/`ptr`, `thread`, syntax `T ?` / `T ! E` | Almost never. A break here is a language break. |
-| **Std-lib** | **Helpers** still in the language: collections, `Iterable`/`Comparable`, `map`/`filter`/`fold`, fibers | Conservative, but allowed to evolve |
-| **Std-api** | **Talking to the outside**: OS, files, console, HTTP, FFI, MMIO | Allowed to evolve with platforms |
-| **Std-framework** | Bestie in the real world (optional; third-party install is fine) | Most likely to change |
+| **Lib** | **Helpers** still in the language: collections, `Iterable`/`Comparable`, `map`/`filter`/`fold`, fibers | Conservative, but allowed to evolve |
+| **Api** | **Talking to the outside**: OS, files, console, HTTP, FFI, MMIO | Allowed to evolve with platforms |
 
 Layers are ordered by **change appetite**, not by dependency direction: core may name a lib or api type, but core alone defines what its own syntax *means* (see §12). A higher layer does not redefine a lower-layer name. If a helper in lib and a type in api would collide, **lib wins**; api picks another name.
 
-This split exists so Bestie does not repeat Java module headaches, Python 2→3, or JavaScript `==` vs `===`. Core stays small so it can stay stable. Std-lib is not "outside the language."
+**Frameworks are not a layer.** Core is for primitives, lib for helpers, api for the outside world. A web framework, a DI container, or a scheduler is a matter of taste, so it is a package that users write and choose (§4).
 
-### Deciding the Layer — Core or Std-Lib
+This split exists so Bestie does not repeat Java module headaches, Python 2→3, or JavaScript `==` vs `===`. Core stays small so it can stay stable. Lib is not "outside the language."
 
-Both layers are always available, on every target: a freestanding kernel gets core and std-lib (`core/freestanding.md` §2). The difference is not who may use a feature, but **what the compiler must understand**:
+### Deciding the Layer — Core or Lib
+
+Both layers are always available, on every target: a freestanding kernel gets core and lib (`core/freestanding.md` §2). The difference is not who may use a feature, but **what the compiler must understand**:
 
 * **Core** is what the compiler must understand to compile a program: syntax, type layout, code generation, the ABI, the memory model. It needs no import and is nearly sealed.
-* **Std-lib** is what can be written in Bestie on top of core. It needs an import and may still evolve.
+* **Lib** is what can be written in Bestie on top of core. It needs an import and may still evolve.
 * **How often a feature is used** decides only the cases where either layer could hold it — and then frequent, foundational features lean to core.
 
-So a rarely used feature can be core, and a common one can be std-lib. `asm` is rare but core, because only the compiler can parse it and honor its clobbers; `List<T>` is everywhere but std-lib, because it is written in Bestie.
+So a rarely used feature can be core, and a common one can be lib. `asm` is rare but core, because only the compiler can parse it and honor its clobbers; `List<T>` is everywhere but lib, because it is written in Bestie.
 
 The low-level features, placed by that rule:
 
@@ -96,12 +97,12 @@ The low-level features, placed by that rule:
 | `union`, `bitfield` | Core | Type-declaration forms with their own layout (`freestanding.md` §7) |
 | `global<T>`, `export(interrupt)` / `export(naked)`, `@section` | Core | Storage placement, ABI, and linker control |
 | Memory ordering | Core | Constrains the optimizer and the CPU (`core/concurrency.md` §8.3) |
-| `Atomic<T>`, `Isolated<T>`, `Aligned<T, A>` | Std-lib | Types built on core |
-| `GlobalAllocator` | Std-lib | Cited by core, so its name and shape are frozen (§12) |
-| Typed allocation — `create`, `destroy`, `createSlice`, `destroySlice` | Std-lib | Methods on `GlobalAllocator` (`std-lib/allocators.md` §4a.1.1) |
-| `heap` — the program's allocator | Std-lib | A zero-sized forwarder to the registered or default allocator (`std-lib/allocators.md` §4a.3) |
-| `Arena`, `FixedBuffer`, `Debug` | Std-lib | Allocation strategies |
-| MMIO, volatile, barriers | Std-api (`bestie.api.memory`) | Device access, supplied by the platform; available freestanding |
+| `Atomic<T>`, `Isolated<T>`, `Aligned<T, A>` | Lib | Types built on core |
+| `GlobalAllocator` | Lib | Cited by core, so its name and shape are frozen (§12) |
+| Typed allocation — `create`, `destroy`, `createSlice`, `destroySlice` | Lib | Methods on `GlobalAllocator` (`lib/allocators.md` §4a.1.1) |
+| `heap` — the program's allocator | Lib | A zero-sized forwarder to the registered or default allocator (`lib/allocators.md` §4a.3) |
+| `Arena`, `FixedBuffer`, `Debug` | Lib | Allocation strategies |
+| MMIO, volatile, barriers | Api (`bestie.api.memory`) | Device access, supplied by the platform; available freestanding |
 
 Each layer has **different stability, responsibility, and evolution rules**.
 
@@ -133,7 +134,7 @@ Core is the foundation and must remain stable for decades.
 
 ---
 
-## 2. Standard Library (`std-lib`)
+## 2. Library (`lib`)
 
 Provides **high-level utilities** without system dependency.
 
@@ -142,14 +143,14 @@ Provides **high-level utilities** without system dependency.
 - `algorithms` — sorting, searching, utilities
 - `allocators` — Arena, FixedBuffer, Debug
 - `collections` — list, set, map, deque, PriorityQueue
-- `functional` — map, filter, fold, composition
+- `functional` — map, filter, fold, composition, lazy and infinite sequences (`Sequence<T>`)
 - `math` — numeric operations, matrices, linear algebra, big integers (`WideInt<BITS>`, `BigInt`), exact decimals (`Decimal64`, `Decimal128`)
 - `datetime` — date/time
 - `format` — formatting and templates
 - `strings` — parsing, search, split, trim, case conversion
 - `regex` — linear-time regular expressions, compiled at compile time when constant
 - `test` — `@Test` functions and assertions, run by `bestie test`
-- `concurrency` — fibers, channels, atomics, locks (built on core `thread`)
+- `concurrency` — fibers, channels, atomics, locks, task groups, fork/join worker pools, streams (built on core `thread`)
 - `utils` — `Iterator`/`Iterable`, `Equable`/`Comparable`/`Hashable`, the operator protocols, `StringBuilder`, copy helpers
 
 
@@ -174,7 +175,7 @@ import bestie.lib.<library>
 
 ---
 
-## 3. Standard API (`std-api`)
+## 3. API (`api`)
 
 Provides **system-level and external interaction**.
 
@@ -193,7 +194,7 @@ Provides **system-level and external interaction**.
 ### Properties
 
 - Stable but allowed to evolve
-- Every type is PascalCase (`File`, `TcpSocket`, `MmioRegion<T>`), as in std-lib
+- Every type is PascalCase (`File`, `TcpSocket`, `MmioRegion<T>`), as in lib
 - Requires `import` and `bestie-project.toml`
 - Imported via:
 
@@ -213,68 +214,27 @@ import bestie.api.<api>
 
 ---
 
-## 4. Standard Framework (`std-framework`)
+## 4. Frameworks Are Packages
 
-### Purpose
-
-Bestie's core, std-lib, and std-api are designed for systems programming: bare metal, kernels, engines, and hot paths. A backend engineer recognises Bestie through its syntax — Kotlin-like, with annotations — but a language is only credible for backends when someone can build a real server in it.
-
-`std-framework` exists to make that case on day one. It is a **showcase and a starting point**, not a platform:
-
-* It proves that Bestie is excellent at web servers, with annotation-driven routing that compiles to direct calls.
-* It is a reference implementation for framework authors: it uses only public mechanisms (`core/metaprogramming.md`), so anything it does, a third-party package can do as well.
-* It is deliberately small. Bestie does not try to compete with Spring or Django.
-
-### Frameworks
-
-| Project | Status | Spec |
-| ------- | ------ | ---- |
-| `bestie/web` | **1.0, ready at launch** | `std-framework/web.md` |
-| `bestie/stream` | **1.0, ready at launch** — asynchronous flows with backpressure, Reactor-style | `std-framework/stream.md` |
-| `bestie/schedule` | **1.0, ready at launch** — cron and interval jobs, retries, pluggable `JobStore` | `std-framework/schedule.md` |
-
-Testing is not a framework: it is `bestie.lib.test` in std-lib, because every package — std-lib itself included — needs it and `bestie test` is part of the toolchain.
-
-Further `bestie/` projects (templates, an ORM) may follow after 1.0, under the same rules. Anything that is mainly a matter of taste or infrastructure — DI containers, aspect weaving, GUI toolkits, distributed task queues — is left to the community.
-
-### Third-Party Frameworks Are Expected
-
-**Bestie encourages users to build and publish their own libraries and frameworks** — a Spring-style application framework, an ORM, a DI container, serializers, validation, a register-map generator for a driver. The language is designed so that they are first-class:
+Bestie ships no framework. **We encourage users to build and publish their own libraries and frameworks** — a Ktor- or Spring-style web framework, an ORM, a DI container, a scheduler, serializers, validation, a register-map generator for a driver. The language is designed so that they are first-class:
 
 * **Compile-time reflection** lets a library read a user's types and annotations and compile to direct code (`core/metaprogramming.md` §2).
 * **Processors** let a library turn annotations into generated declarations — route tables, containers, builders — that are visible, cached, and bounded (`core/metaprogramming.md` §3).
-* **The package manager** publishes and resolves them exactly like `bestie/web` (`std-tools/package-manager.md`). The `bestie/` namespace is reserved; nothing else about official projects is privileged.
+* **The package manager** publishes and resolves them (`tools/package-manager.md`). The `bestie/` namespace is reserved for projects of the language maintainers, which use the same public mechanisms and have no privilege.
+* **Worked examples** in `effective-bestie/examples` show complete designs for a web framework, dependency injection, cross-cutting behaviour, row mapping, a job scheduler, and stream operators. They are examples, not products.
 
-### Properties
+No framework may add runtime reflection or runtime scanning, because the language has neither.
 
-- Not shipped with the compiler. Published to the registry under the reserved `bestie/` namespace and declared in `[dependencies]` like any project (`std-tools/package-manager.md` §4.3)
-- Versioned separately from the toolchain; each version declares the minimum toolchain it needs
-- Imported via:
-
-```
-
-import bestie.framework.<framework>
-
-```
-
-- Built only on core, std-lib, std-api, and the public metaprogramming mechanism
-- No runtime reflection, no runtime scanning
-- Optional layer
-
-### Stability Target
-
-**≈ 40% stable**
-
-Frameworks are intentionally flexible and allowed to evolve.
+Testing is not a framework: it is `bestie.lib.test` in lib, because every package — lib itself included — needs it and `bestie test` is part of the toolchain.
 
 ---
 
-## 5. Tools (`std-tools`)
+## 5. Tools (`tools`)
 
 Official tooling shipped with Bestie.
 
 - `bestiec` — compiler only: no fetching, no resolution
-- `bestie` — project and package manager: `new`, `add`, `build`, `run`, `test`, `task`, `update`, `tree`, `publish` (`std-tools/package-manager.md`)
+- `bestie` — project and package manager: `new`, `add`, `build`, `run`, `test`, `task`, `update`, `tree`, `publish` (`tools/package-manager.md`)
 - `bestie fmt` — formatter
 - `bestie dbg` — debugger
 - `bestie doc` — documentation generator
@@ -288,13 +248,13 @@ Tools evolve independently from the core language.
 ## 6. Versioning Scheme
 
 ```
-Bestie v<lang>.<compiler>.<std-lib>.<std-api>
+Bestie v<lang>.<compiler>.<lib>.<api>
 ```
 
 - `lang` — core language version
 - `compiler` — compiler implementation
-- `std-lib` — library version
-- `std-api` — API version
+- `lib` — library version
+- `api` — API version
 
 Major version increases only when **core semantics change**.
 
@@ -319,10 +279,10 @@ Two annotations make that checkable (`core/annotations.md`):
 | Layer | Deprecation policy |
 | ----- | ------------------ |
 | **Core** | Effectively never. Removing core syntax is a `lang` major bump and a language break |
-| **Std-lib** | Conservative, with a stated `removedIn` — **except** symbols cited by core (§12), which cannot be deprecated at all |
-| **Std-api** | Freely, with a stated `removedIn`, as platforms change |
+| **Lib** | Conservative, with a stated `removedIn` — **except** symbols cited by core (§12), which cannot be deprecated at all |
+| **Api** | Freely, with a stated `removedIn`, as platforms change |
 
-This is the operational form of the cite/delegate rule in §12: citation is what moves a std-lib symbol from the "retirable" column to the "permanent" one, and `core/lang.md` §27 is the authoritative list of which ones have moved.
+This is the operational form of the cite/delegate rule in §12: citation is what moves a lib symbol from the "retirable" column to the "permanent" one, and `core/lang.md` §27 is the authoritative list of which ones have moved.
 
 ---
 
@@ -354,21 +314,21 @@ Condition: No `bestie-project.toml`.
 Available:
 
 - Core language
-- Std-lib only
+- Lib only
 
 Restrictions:
 
-- No std-api
+- No api
 - No system-level access
 
 Purpose:
 
 - Freestanding experiments
-- Logic that only needs core + std-lib helpers
+- Logic that only needs core + lib helpers
 
 A real kernel, driver, or firmware image is a **project** whose target has OS `none` — it needs a manifest for its entry point, linker script, and machine settings. See `core/freestanding.md`.
 
-Hello-world `println` and any talk to the OS require std-api (Tier 2).
+Hello-world `println` and any talk to the OS require api (Tier 2).
 
 ---
 
@@ -378,8 +338,7 @@ Condition: `bestie-project.toml` present.
 
 Enables:
 
-- std-api
-- std-framework
+- api
 - Dependency resolution
 
 Compiler validates version compatibility.
@@ -394,22 +353,22 @@ Example:
 [project]
 name = "acme/order-processor"
 version = "1.0.0"
-bestie = "1.2"                     # language, compiler, std-lib, std-api
+bestie = "1.2"                     # language, compiler, lib, api
 
 [dependencies]
-"bestie/web"      = "1.5"          # std-framework
+"acme/web"        = "1.5"
 "acme/json"       = "3.1"
 "acme/postgres"   = "0.9"
 
 ```
 
-The full manifest format is `std-tools/package-manager.md` §4.
+The full manifest format is `tools/package-manager.md` §4.
 
 ---
 
 ## 10. Dependency Resolution
 
-Frameworks and community projects are resolved the same way, by `bestie` (`std-tools/package-manager.md` §5):
+All dependencies are resolved the same way, by `bestie` (`tools/package-manager.md` §5):
 
 * Minimal version selection — the highest minimum anyone asked for, never a silent upgrade
 * Locked with content checksums in `bestie.lock`
@@ -431,10 +390,9 @@ Frameworks and community projects are resolved the same way, by `bestie` (`std-t
 
 1. Detect mode (Standalone / Project)
 2. Validate versions
-3. Sync frameworks
-4. Resolve dependencies
-5. Compile & link
-6. Produce native binary
+3. Resolve dependencies
+4. Compile & link
+5. Produce native binary
 
 ---
 
@@ -443,7 +401,7 @@ Frameworks and community projects are resolved the same way, by `bestie` (`std-t
 Bestie layers by **change appetite**, not by dependency direction:
 
 ```
-core → std-lib → std-api
+core → lib → api
 ```
 
 Core is allowed to name types that live in a higher layer, the same way C's
@@ -489,12 +447,12 @@ This separation ensures:
 These are **important architectural clarifications**, not cosmetic:
 
 1. Explicit **layering contract**
-2. Stability targets per layer (98 / 80 / 60 / 40)
+2. Stability targets per layer (98 / 80 / 60)
 3. Clear **no-runtime-magic rule** for frameworks, with compile-time metaprogramming as the extension mechanism for everyone
 4. Deterministic binary model clarified
 5. Strict dependency direction defined
-6. Clear distinction between **core guarantees vs framework flexibility**
-7. Corrected API/framework compatibility model
+6. Clear distinction between **core guarantees and package flexibility**
+7. Frameworks are packages, not a layer
 8. Removed ambiguous wording about “built-in vs import”
 9. Formalized discovery ladder
 10. Reinforced native + deterministic positioning

@@ -95,9 +95,9 @@ If a convenient operation must cost something — a copy, an allocation, a lock,
 
 ### Rule 4 — When both cannot be had, core chooses speed and a higher layer adds the elegance
 
-If a feature cannot be both fast and elegant, **core** takes the fast form, and an opt-in library or framework builds the comfortable form on top. Code that does not want the comfort pays nothing for it.
+If a feature cannot be both fast and elegant, **core** takes the fast form, and an opt-in library builds the comfortable form on top. Code that does not want the comfort pays nothing for it.
 
-*In the spec:* core has `array<T>`; `List<T>` lives in `bestie.lib.collections`. Core has raw `ptr<T>`; frameworks build on ownership. `bestie.api.network` has raw sockets; `bestie.api.http` and `bestie.framework.web` are layered on them.
+*In the spec:* core has `array<T>`; `List<T>` lives in `bestie.lib.collections`. Core has raw `ptr<T>`; higher layers build on ownership. `bestie.api.network` has raw sockets; `bestie.api.http` is layered on them, and web frameworks on that.
 
 ### Rule 5 — The complexity budget is part of performance
 
@@ -122,14 +122,14 @@ Bestie must be usable with **no operating system and no runtime**: firmware, boo
 
 **Already in the spec:**
 
-* A freestanding tier with core and std-lib only — no OS, no hosted I/O (`platform.md` §8)
+* A freestanding tier with core and lib only — no OS, no hosted I/O (`platform.md` §8)
 * No garbage collector, no hidden allocation, no object headers, sized deallocation (`memory-layout.md`)
 * `ptr<T>`, pointer arithmetic, casts, alignment queries, `@repr(C)` (`memory.md` §8)
-* Volatile, non-elidable MMIO and explicit barriers (`std-api/memory.md`)
-* Atomics with explicit ordering that need no OS (`std-lib/concurrency.md` §5)
+* Volatile, non-elidable MMIO and explicit barriers (`api/memory.md`)
+* Atomics with explicit ordering that need no OS (`lib/concurrency.md` §5)
 * Compile-time target selection with `when` and `target.*` (`lang.md` §25)
 * Static C-layout arrays in every dimension (`types.md` §5)
-* A fixed-capacity sequence with no heap, `Bounded<T, N>` (`std-lib/collections.md` §2b)
+* A fixed-capacity sequence with no heap, `Bounded<T, N>` (`lib/collections.md` §2b)
 
 **Specified in `core/freestanding.md`** — B1–B8 below are no longer gaps; the table records what each one covers:
 
@@ -166,7 +166,7 @@ Why these make Bestie faster and smaller than C, and which rule makes each one l
 
 Territory two lives or dies on backend productivity.
 
-**Already in the spec:** streams, files, sockets, HTTP, databases, IPC, processes (`std-api`); an annotation-driven web framework, Reactor-style streams, and a job scheduler ready at launch (`std-framework/web.md`, `stream.md`, `schedule.md`); testing (`std-lib/test.md`); compile-time reflection and processors so the community can build ORMs, DI containers, and Spring-style frameworks with the same power as the official one (`core/metaprogramming.md`); fibers with I/O parking (`std-lib/concurrency.md`); a package manager with a registry and reproducible builds (`std-tools/package-manager.md`).
+**Already in the spec:** streams, files, sockets, HTTP, databases, IPC, processes (`api`); testing (`lib/test.md`); compile-time reflection and processors so the community can build ORMs, DI containers, and Spring-style frameworks (`core/metaprogramming.md`), with worked designs for a web framework, a DI container, row mapping, and a scheduler (`effective-bestie/examples`); fibers with I/O parking, and streams with backpressure (`lib/concurrency.md`); a package manager with a registry and reproducible builds (`tools/package-manager.md`).
 
 **Roadmap:**
 
@@ -174,7 +174,7 @@ Territory two lives or dies on backend productivity.
 | - | --- | --- |
 | E1 | **Scalable I/O under fibers** — specify the scheduler's poller on io_uring, epoll, kqueue, and IOCP | Hundreds of thousands of connections per process |
 | E2 | **Official TLS project** (`bestie/tls`) | Every backend speaks TLS; `http.md` defers it today |
-| E3 | **Observability** — structured logging, metrics, tracing (std-lib API, with `bestie/web` integration) | Production services need them on day one |
+| E3 | **Observability** — structured logging, metrics, tracing (lib API that web frameworks can plug into) | Production services need them on day one |
 | E4 | **Fault containment for services** — guidance and support for supervisor processes, since a panic ends the process | One bad request must not take down a gateway; `ipc` provides the channel |
 | E5 | **Zero-copy serialization** in `bestie.lib.format` | Message-heavy systems (trading, ad-tech) |
 
@@ -182,7 +182,7 @@ Territory two lives or dies on backend productivity.
 
 Bestie enters the operating-system world, and existing C++ codebases, gradually. That only works if mixing is easy in both directions.
 
-**Already in the spec:** `foreign fun` with C type mapping and explicit ownership, `@repr(C)`, callbacks (`std-api/foreign.md`); `export(c)` with a generated C header; `staticlib` and `dynlib` targets; `[native]` linking; compiling C sources in the same build; run-time `openLibrary` (`modules-and-packaging.md` §13, `foreign.md` §11).
+**Already in the spec:** `foreign fun` with C type mapping and explicit ownership, `@repr(C)`, callbacks (`api/foreign.md`); `export(c)` with a generated C header; `staticlib` and `dynlib` targets; `[native]` linking; compiling C sources in the same build; run-time `openLibrary` (`modules-and-packaging.md` §13, `foreign.md` §11).
 
 **Roadmap:**
 

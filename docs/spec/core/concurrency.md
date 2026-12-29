@@ -98,7 +98,12 @@ A thread body sees only its parameters, module-level bindings, and its captures 
 val own u = User.new()
 thread.new(() => use(u))    // ❌ compile error: u is not captured
 thread.new([u]() => use(u)) // ❌ compile error: User is a class — not copyable
+
+val part = xs[0..100]
+thread.new([part]() => use(part)) // ❌ compile error: a slice cannot be kept by a thread
 ```
+
+The last case follows from the view rules (`types.md` §6): `thread.new` keeps its body, and the thread may outlive `xs`. A call that **waits** for its tasks before it returns has no such problem, so `WorkerPool.join` accepts tasks that capture slices (`lib/concurrency.md` §9).
 
 ### 4.2 Explicit Ownership Transfer
 
@@ -149,11 +154,12 @@ thread.new([xs = frozen.address()]() => process(xs))    // ✅ shared read-only;
 * A thread body sees nothing its capture list does not name (`fp.md` §7.3)
 * `ptr<T>` may cross thread boundaries; races and lifetime are programmer-owned
 * A `ref` field is not a thread-safe handle — sharing the object it names is done with `ptr<T>`
+* A `slice<T>` or `fn[]` cannot be kept by a thread. A slice may enter a task only through a call that waits for it, and a `slice<var T>` then belongs to one task at a time
 
 > If `own` sharing rules compile, ownership accounting is safe by construction.
 > `ptr`-based sharing remains explicit programmer responsibility.
 
-The same ownership rules apply to compiler-known spawn points in `bestie.lib.concurrency` (`Fiber.new`). See that package.
+The same ownership rules apply to compiler-known spawn points in `bestie.lib.concurrency`: `Fiber.new`, `TaskGroup.spawn`, `WorkerPool.join`, and `WorkerPool.parallelFor`. See that package.
 
 ---
 
@@ -188,12 +194,18 @@ To get results or typed errors (`!`) back from a worker thread, use **channels**
 import bestie.lib.concurrency.Channel
 
 val ch = Channel<int ! WorkError>.new(1)
-thread.new([c = ch.address()]() => {     // shared: the parent receives on the same channel
-    val outcome = try compute()
-    c.val.send(outcome)
+val t = thread.new([c = ch.address()]() => {     // shared: the parent receives on the same channel
+    c.val.send(compute()) catch |e| { }          // sends the value or the error; fails only if closed
 })
-val outcome = try ch.receive()
+t.join()                                         // capacity 1: the send never waits
+
+val outcome = try ch.receive()                   // int ! WorkError — `try` handled ChannelError
+val n = try outcome                              // int — `try` propagates the WorkError
 ```
+
+Send the **whole result**, not `try compute()`. A thread body returns `void`, so it has nowhere to propagate an error to, and a worker that stopped without sending would leave the receiver waiting.
+
+For work that is split across cores and then combined, `WorkerPool.join` returns the results directly (`lib/concurrency.md` §9).
 
 This keeps the core minimal and the result-passing pattern explicit.
 
@@ -279,7 +291,7 @@ Core guarantees the following edges. Everything written before the edge is visib
 
 These edges are what make the ownership rules sound: transferring an `own` value into a thread needs no synchronization because the spawn edge already orders it.
 
-Fibers run on a host `thread` and add no edges of their own — two fibers on the same scheduler are ordered by that thread's program order (`std-lib/concurrency.md` §3).
+Fibers run on a host `thread` and add no edges of their own — two fibers on the same scheduler are ordered by that thread's program order (`lib/concurrency.md` §3).
 
 ### 8.3 Atomic Ordering
 
@@ -311,7 +323,7 @@ Atomic operations are never data races, whatever their ordering.
 * That a `ptr<T>` shared across threads is race-free — that is programmer-owned (§5, `memory.md` §14)
 * Any ordering between accesses to *different* locations, absent an edge from §8.2 or a `Release`/`Acquire` pair
 * Progress. A spin loop with no atomic operation and no yield may be optimized as the compiler sees fit; use `Atomic<T>` or a `Lock`
-* Anything about memory the program did not allocate — MMIO has its own rules (`std-api/memory.md` §5), and volatile semantics are **not** implied by any ordering above
+* Anything about memory the program did not allocate — MMIO has its own rules (`api/memory.md` §5), and volatile semantics are **not** implied by any ordering above
 
 ---
 
@@ -323,11 +335,13 @@ Core provides `thread` and `threadlocal`. Everything else is **`bestie.lib.concu
 * Channels
 * Mutexes, atomics
 * Cooperative cancellation tokens
-* Thread pools and work-stealing schedulers
+* Task groups (`taskGroup`) — concurrent work that ends before the call returns
+* A work-stealing thread pool for fork/join (`WorkerPool`)
+* Values that arrive over time (`Stream`, `Broadcast`)
 
 These are **library helpers** — not language features and not OS APIs.
 
-Actors, structured concurrency, and reactive pipelines belong in frameworks or application code, not in core and not in this library's required surface.
+Actors and supervision belong in packages or application code, not in core and not in this library.
 
 ---
 
@@ -336,9 +350,12 @@ Actors, structured concurrency, and reactive pipelines belong in frameworks or a
 | Need | Use |
 | ---- | --- |
 | Parallel execution on multiple cores | `thread` (core) |
+| Splitting one computation across cores | `WorkerPool` (`bestie.lib.concurrency`) |
 | High-concurrency cooperative I/O | `Fiber` (`bestie.lib.concurrency`) |
+| Several waits that must all finish, or fail together | `taskGroup` (`bestie.lib.concurrency`) |
+| Values that arrive over time | `Stream` (`bestie.lib.concurrency`) |
 | Message passing between threads | `Channel` (`bestie.lib.concurrency`) |
 | Shared mutable state | Locks / atomics (`bestie.lib.concurrency`) |
 
 > `thread` is the only core execution primitive.
-> Parallelism is in core. Fibers and coordination are in std-lib.
+> Parallelism is in core. Fibers and coordination are in lib.

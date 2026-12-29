@@ -32,7 +32,7 @@ Core type operations follow these rules:
 * No implicit numeric widening or narrowing exists
 * Conversion is always explicit
 * Operators never hide allocation
-* Higher-level domain behavior belongs in `std-lib`, not in core
+* Higher-level domain behavior belongs in `lib`, not in core
 
 As a result, core methods are intentionally small, predictable, and close to the machine model.
 
@@ -136,8 +136,8 @@ fun mulHigh(a: uint64, b: uint64): uint64 {
 * They have every operator and conversion of the other integers. Overflow follows the same rules (`lang.md` §15.1).
 * On 64-bit targets they live in register pairs. Addition, subtraction, comparison, shifts, and bitwise operations are a few instructions; multiplication of two widened 64-bit values is one. Division and remainder call a compiler support routine (`freestanding.md` §10.5), as C's `__int128` does.
 * On 32-bit targets every operation is a support routine or a short instruction sequence. The type is the same; the cost is the target's.
-* `Atomic<T>` does not accept them: they are wider than a machine word (`std-lib/concurrency.md` §5).
-* At the C boundary, `int128` is `__int128` and `uint128` is `unsigned __int128` on the targets whose C compilers define them (`std-api/foreign.md` §5.1).
+* `Atomic<T>` does not accept them: they are wider than a machine word (`lib/concurrency.md` §5).
+* At the C boundary, `int128` is `__int128` and `uint128` is `unsigned __int128` on the targets whose C compilers define them (`api/foreign.md` §5.1).
 
 ---
 
@@ -223,9 +223,9 @@ Half precision halves the memory and bandwidth of `float32` where 11 bits of pre
 * 2 bytes, aligned to 2. It has every operator, method, and constant of the other float types (`constants.md` §3).
 * **Results are identical on every target.** Where the hardware computes in binary16 (ARM64, x86-64 with AVX-512 FP16), each operation is one instruction. Elsewhere the compiler converts to `float32` (one instruction with x86-64 F16C), computes, and rounds back — and for `+`, `-`, `*`, `/`, and square root that gives exactly the correctly rounded binary16 result, so the value never depends on the target.
 * Conversions follow §2.1: `float16` → `float32` / `float64` is widening and exact; the other direction is a narrowing conversion, with the same rules as `float64` → `float32`.
-* At the C boundary, `float16` is `_Float16` (`std-api/foreign.md` §5.1).
+* At the C boundary, `float16` is `_Float16` (`api/foreign.md` §5.1).
 
-`bfloat16`, the truncated-`float32` format used in training, is not a core type yet; it belongs with portable SIMD (`vision.md` P1). There is no `float128` or 80-bit float: few targets compute them in hardware, so arbitrary precision is a third-party package's job and exact decimals are `Decimal64` / `Decimal128` in `bestie.lib.math` (`std-lib/math.md` §4b), and C's `long double` exists only at the boundary (`std-api/foreign.md` §5.4).
+`bfloat16`, the truncated-`float32` format used in training, is not a core type yet; it belongs with portable SIMD (`vision.md` P1). There is no `float128` or 80-bit float: few targets compute them in hardware, so arbitrary precision is a third-party package's job and exact decimals are `Decimal64` / `Decimal128` in `bestie.lib.math` (`lib/math.md` §4b), and C's `long double` exists only at the boundary (`api/foreign.md` §5.4).
 
 ---
 
@@ -340,7 +340,7 @@ Rules:
 * `s.char(i)` is the explicit Unicode-aware path
 * Bestie intentionally does not overload a single ambiguous `length()` meaning in core
 
-> **Why `s[i]` returns `byte` and not `char`.** `str` is stored as UTF-8, which is **variable-width** (a codepoint is 1–4 bytes). Byte access at a byte offset is therefore **O(1)** — a single memory read with no decoding. Indexing by *codepoint* (`s[i] -> char`) cannot be O(1) on a UTF-8 buffer: finding the i-th scalar requires decoding from the start, which is **O(n)**. Bestie refuses to hide that cost behind `[]`. Making `s[i]` return `char` would force either O(n) subscripting (a hidden cost) or a fixed-width 32-bit internal representation (4× memory and no zero-copy interop with byte buffers, I/O, and FFI). So `[]` stays the fast byte path, and codepoint access is explicit via `s.char(i)` / `s.chars()`. (A `char` is still only a Unicode scalar, not a grapheme cluster, so no integer subscript yields a user-perceived "character" anyway — that belongs in `std-lib/strings.md`.)
+> **Why `s[i]` returns `byte` and not `char`.** `str` is stored as UTF-8, which is **variable-width** (a codepoint is 1–4 bytes). Byte access at a byte offset is therefore **O(1)** — a single memory read with no decoding. Indexing by *codepoint* (`s[i] -> char`) cannot be O(1) on a UTF-8 buffer: finding the i-th scalar requires decoding from the start, which is **O(n)**. Bestie refuses to hide that cost behind `[]`. Making `s[i]` return `char` would force either O(n) subscripting (a hidden cost) or a fixed-width 32-bit internal representation (4× memory and no zero-copy interop with byte buffers, I/O, and FFI). So `[]` stays the fast byte path, and codepoint access is explicit via `s.char(i)` / `s.chars()`. (A `char` is still only a Unicode scalar, not a grapheme cluster, so no integer subscript yields a user-perceived "character" anyway — that belongs in `lib/strings.md`.)
 
 Example:
 
@@ -366,11 +366,11 @@ val tail = s[-2..]    // slice<byte> over the last two bytes
 
 `str` is immutable, so a `slice<byte>` over a `str` is always a **read-only** view and never risks the source mutating underneath it (see §6).
 
-> A slice taken at an arbitrary byte boundary may split a multi-byte UTF-8 scalar. Core slicing does not validate this — it is raw byte access by definition. A codepoint-aware, validity-checked substring that returns a `str` is a **std-lib** concern, alongside searching, splitting, normalization, and case conversion.
+> A slice taken at an arbitrary byte boundary may split a multi-byte UTF-8 scalar. Core slicing does not validate this — it is raw byte access by definition. A codepoint-aware, validity-checked substring that returns a `str` is a **lib** concern, alongside searching, splitting, normalization, and case conversion.
 
-#### String parsing and text operations (std-lib)
+#### String parsing and text operations (lib)
 
-Core `str` deliberately omits **parsing** (`str → int`, etc.) and **higher-level text operations** (`substring`, `split`, `trim`, case conversion, search). These are provided as **extension functions** in `std-lib/strings.md`, so they read as methods (`s.toInt()`, `s.substring(0, 3)`) without enlarging the core type:
+Core `str` deliberately omits **parsing** (`str → int`, etc.) and **higher-level text operations** (`substring`, `split`, `trim`, case conversion, search). These are provided as **extension functions** in `lib/strings.md`, so they read as methods (`s.toInt()`, `s.substring(0, 3)`) without enlarging the core type:
 
 ```bestie
 import bestie.lib.strings
@@ -654,7 +654,7 @@ The difference matters most for nesting:
 | `array<int>[R][C]` | One flat block of `R * C` ints | One address computation, one load | C `int[R][C]` |
 | `List<own List<int>>` | An outer buffer of pointers to inner list objects, each pointing to its own buffer | Load the inner list, load its buffer, load the element | Java `int[][]` / `List<List<Integer>>`, minus the object headers |
 
-`List<List<int>>` without a qualifier is a compile-time error: `List<int>` is a reference type, so the outer list must say whether it **owns** its rows (`own`) or **borrows** them (`ref`) — `std-lib/collections.md` §0. Unlike C++'s `vector<vector<int>>`, which stores each inner vector's header inline in the outer buffer, each inner `List` is its own object reached through a pointer. Use a list of lists for genuinely jagged or growing data; use a multi-dimensional array, or one flat `List<T>`, for a dense matrix.
+`List<List<int>>` without a qualifier is a compile-time error: `List<int>` is a reference type, so the outer list must say whether it **owns** its rows (`own`) or **borrows** them (`ref`) — `lib/collections.md` §0. Unlike C++'s `vector<vector<int>>`, which stores each inner vector's header inline in the outer buffer, each inner `List` is its own object reached through a pointer. Use a list of lists for genuinely jagged or growing data; use a multi-dimensional array, or one flat `List<T>`, for a dense matrix.
 
 ### 5.13 Immutability
 
@@ -693,7 +693,7 @@ This is C's `const int a[3]` for a `val`, and a true compile-time table for a `c
 
 ## 6. `slice<T>`
 
-`slice<T>` is a built-in **borrowed view** over a contiguous run of elements. It is the result of slicing an `array<T>` (or, in `std-lib`, an array-backed `List<T>`), and a `slice<byte>` is the result of slicing a `str`.
+`slice<T>` is a built-in **borrowed view** over a contiguous run of elements. It is the result of slicing an `array<T>` (or, in `lib`, an array-backed `List<T>`), and a `slice<byte>` is the result of slicing a `str`.
 
 A `slice<T>` is exactly two words — a base and a length — with **no heap allocation, no copy, and no ownership of the underlying storage**. Creating one is O(1). It is one of core's two fat views, with the callable view `fn[]` (`fp.md` §6.4): it cannot be stored, and it cannot outlive its source (`memory.md` §13).
 
@@ -734,6 +734,7 @@ Out-of-range bounds **panic** (consistent with `xs[i]`); `lo > hi` **panics**. W
 | ------ | ------- | ----- |
 | `length` | `int` | Number of elements in the view — read like a field, as on `array<T>` (§5.6) |
 | `isEmpty()` | `bool` | True when `length == 0` |
+| `splitAt(mid: int)` | `(slice<T>, slice<T>)` · `(slice<var T>, slice<var T>)` on `slice<var T>` | The views `[..mid]` and `[mid..]`, known not to overlap — see Read vs Mutable Slices. **Panics** unless `0 <= mid <= length` |
 | `copyFrom(src: slice<T>)` | `void` | On `slice<var T>` only: copies `src` element-wise into this view — **panics** if the lengths differ. One `memmove` |
 | `base()` | `ptr<const T>` · `ptr<T>` on `slice<var T>` | Address of element 0; the inverse is `p.toSlice(n)` (`memory.md` §8.5.2). Non-zero even on an empty slice, but not to be read through then |
 
@@ -749,6 +750,23 @@ A `slice<T>` implements `Iterable<T>`, so `for/in`, indexing, negative indexing,
 * It may be passed into calls. Returning a slice is valid only when it is a subview of a slice parameter (the result cannot outlive that parameter's source).
 * While a `slice<T>` is alive, the source **cannot be mutated in a way that would move or free its storage** — for example, a `List<T>` cannot grow/reallocate while a slice views it. The compiler rejects such use.
 
+### Values That Hold a View
+
+A view may be part of a larger value. That value is then **itself a view**, and every rule above applies to it:
+
+| Holder | Example |
+| ------ | ------- |
+| A tuple or an optional | `xs.splitAt(n)` returns `(slice<T>, slice<T>)` |
+| A lambda that captures a view | `[xs](i: int) => xs[i]` |
+| A generic `value class` whose type argument is a view | `Composed<…>` over such a lambda; the adapters of `Sequence<T>` (`lib/functional.md`) |
+
+So a lambda that captures a slice can be called, bound to a local, and passed to a function, but it cannot outlive the slice's source. Like a slice, such a value may be returned only when the views in it come from the function's own parameters.
+
+* **A `class` never holds a view**, because an object on the heap can outlive anything. `List<slice<int>>` is a compile-time error, and so is `Closure<…>.new([xs]() => …)`.
+* **A view cannot be passed to an `own` parameter.** `own` means that the callee keeps the value.
+* **A field declared as `slice<T>` or `fn[]` stays illegal**, in a `value class` too. In the generic form the view appears in the type argument, so a reader can see it.
+* If a generic function puts its argument in a `class` inside its body, passing it a view is an error at the **call**. The compiler records this when it compiles the function, as it does an inferred error set (`exceptions.md` §3.5).
+
 ### Read vs Mutable Slices
 
 | Form | Meaning |
@@ -757,6 +775,19 @@ A `slice<T>` implements `Iterable<T>`, so `for/in`, indexing, negative indexing,
 | `slice<var T>` | Mutable view — `s[i] = v` writes through to the backing storage |
 
 A `slice<var T>` is exclusive: while it is alive, no other access to the overlapped region is permitted. A read `slice<T>` may coexist with other read views of the same region.
+
+Copying a `slice<var T>` into a call, a lambda, or a narrower slice hands the exclusive access over: the original cannot be used until the last use of the copy. Two lambdas that are alive together therefore cannot both capture the same `slice<var T>`.
+
+**`splitAt` gives two mutable views at once.** Two separate slicings, `xs[..mid]` and `xs[mid..]`, are rejected as mutable views when both are alive, because the compiler does not compare run-time bounds. `splitAt` cuts at one point, so its two halves cannot overlap, and both may be written:
+
+```bestie
+val (left, right) = xs.splitAt(xs.length / 2)     // xs: slice<var int>
+left[0] = 1
+right[0] = 2                                      // ✅ both alive, never overlapping
+xs[0] = 3                                         // ✅ left and right are no longer used
+```
+
+This is what lets two threads write two parts of one array without a pointer or a lock (`lib/concurrency.md` §9).
 
 > **Why `slice<var T>` and not `slice<const T>`.** `ptr<T>` and `slice<T>` mark write-through on opposite defaults, and that is deliberate rather than an inconsistency. A `ptr<T>` exists to reach and change memory, so mutability is its default and `const` is the restriction (`memory.md` §8.4.1 — this also mirrors C's four pointer forms exactly, which is the point of that spelling). A `slice<T>` exists to *look at* a run of elements, so read-only is its default and `var` is the escalation. Each type's default is the one it is for, and the marker is always the departure from that default. Both use a qualifier Bestie already has; neither introduces a third spelling.
 
@@ -771,7 +802,7 @@ Slicing immutable storage is always safe and never requires a copy:
 
 `slice<T>` has **value-class semantics** — no object header, no vtable, no identity, no heap. It is a fat pointer (base + length) passed in registers. This is what keeps slicing zero-cost: taking a slice is two register writes, and indexing through it is the same single load as indexing the underlying array.
 
-> What slicing does **not** do: it never copies, never allocates, and never owns. To obtain an owned, escapable copy, call `.toList()` with `bestie.lib.collections` imported, or copy into an array you own with `copyFrom`. Only contiguous sources produce a `slice<T>`; non-contiguous collections are covered in `std-lib/collections.md`.
+> What slicing does **not** do: it never copies, never allocates, and never owns. To obtain an owned, escapable copy, call `.toList()` with `bestie.lib.collections` imported, or copy into an array you own with `copyFrom`. Only contiguous sources produce a `slice<T>`; non-contiguous collections are covered in `lib/collections.md`.
 
 ---
 
@@ -986,9 +1017,110 @@ For how `for/in` consumes a fallible iterator, see `lang.md` §13.
 
 A function that declares no return type returns `void`. In a function returning `void`, reaching the end of the body and a bare `return` both mean `return void`. In a function returning `void ! E` they mean success.
 
-### `void` as a Type Argument
+### Where `void` Is Allowed
 
-Because `void` is a type, it can be a type argument. A generic function then needs no second version for callables that return nothing:
+`void` can be a type argument. It is refused in one situation: when a value of it would need an **address**. A `void` value has no storage, so there is nothing to point at.
+
+**Built-in forms:**
+
+| Form | | Why |
+| ---- | --- | --- |
+| `ptr<void>`, `ptr<const void>` | ❌ Compile-time error | There is no `void` in memory to point at. C's `void*` is `ptr<byte>` (`memory.md` §8.8) |
+| `slice<void>`, `array<void>[N]`, `global<void>`, `Atomic<void>` | ❌ Compile-time error | Each is storage, or a view of storage |
+| `range<void>` | ❌ Compile-time error | `void` has no order |
+| `void ! E` | ✅ | Success with nothing to return, or an error |
+| `void ?` | ✅ | Present or absent. In a signature that is not generic, write `bool` |
+| `(int, void)`, a `void` field, a `void` enum payload | ✅ | Takes zero bytes |
+| `fn() -> void` | ✅ | A callable that returns nothing |
+
+**`enum`.** The keyword takes no type argument, so `enum<void>` is not a form of the language. A generic enum that a program declares is an ordinary generic type and accepts `void`:
+
+```bestie
+enum Status<T> {
+    Active(T),
+    Disabled(str)
+}
+
+val s = Status<void>.Active(void)       // ✅ the payload takes zero bytes
+```
+
+An `enum` that holds a `ptr<T>` refuses `void`, by the rule below.
+
+### Generic Types and Functions — Reading the Declaration
+
+**A type parameter accepts `void` unless the declaration rules it out.** Three things rule it out:
+
+| In the declaration | Example | `void` |
+| ------------------ | ------- | ------ |
+| Nothing below | `class Task<R> { var result: R ? }` | ✅ Accepted |
+| 1. `T` is used where `void` is refused: in a field, a parameter, or a return type | `class Buffer<T> { val data: ptr<T> }` | ❌ Refused |
+| 2. A constraint on `T` | `class Cache<K impl Hashable>` | ❌ Refused |
+| 3. `stored` before the name | `class Cell<stored T>` | ❌ Refused |
+
+Fields count whether they are private or not, and so do the signatures of a type's methods. Rule 1 follows through other generic types: `List<T>` refuses `void` because it stores its elements, so a class with a `List<T>` field refuses it too. That is also why a function returning `List<R>` cannot be called with a callback that returns nothing. `Map<K, void>` is refused in the same way; use a `Set<K>`.
+
+**To accept `void`, write nothing.** The same class then serves work that returns a value and work that does not:
+
+```bestie
+class Task<R> {
+    var result: R ?
+
+    fun finish(r: R) { this.result = r }
+}
+
+val own count = Task<int>.new(result: absent)
+count.finish(42)
+
+val own flush = Task<void>.new(result: absent)
+flush.finish(void)                      // result is now present, and carries nothing
+```
+
+**To refuse `void`, write `stored T`.** It says that values of `T` must be something a program can store, which `void` is not. Every other type qualifies, including a class with no fields. Use it when `void` would make no sense for the type, or when only a function body needs the address:
+
+```bestie
+class Cell<stored T> {
+    var value: T
+
+    fun checksum(): uint32 = crc32(this.value.address().cast<byte>(), sizeOf(T))
+}
+
+Cell<int>.new(value: 1)                 // ✅
+Cell<void>.new(value: void)             // ❌ compile-time error — Cell<stored T>
+```
+
+Without `stored`, the compiler rejects `Cell` itself, at its declaration, because `checksum` takes the address of a `T` that might be `void`. The author of the type sees that error; its users never do. An error about `void` always points at a type argument the user wrote and at the part of the declaration that refuses it, never at a line inside someone else's code.
+
+**To support `void` differently, use `when`.** A type that normally stores its elements can choose another representation when they take no space. Code in the other branch may use addresses freely, and its fields do not count for rule 1:
+
+```bestie
+when (sizeOf(T) == 0) {
+    // count the values — there is nothing to store
+} else {
+    // keep them in memory
+}
+```
+
+`Channel<T>` does this, so `Channel<void>` is a signal with no data (`lib/concurrency.md` §4).
+
+### `void` and Constraints — `impl` and `ext`
+
+`void` is not a class and implements no protocol, and nothing can change that: extension functions do not add a protocol to a type (`fp.md` §11.5). So `void` never satisfies a constraint:
+
+| Declaration | `T = void` | Why |
+| ----------- | ---------- | --- |
+| `<T>` | ✅ | No constraint |
+| `<T impl P>` | ❌ | `void` implements no protocol, including `Equable`, `Hashable`, and `Copyable` |
+| `<T ext C>` | ❌ | `void` extends no class |
+| `<T ext C impl P>` | ❌ | Both must hold |
+| `<F impl fn() -> R>`, for `F` | ❌ | `void` cannot be called |
+| `<F impl fn() -> R>`, for `R` | ✅ | `R` is only the result type; it has no constraint of its own |
+| `<F impl fn() -> void>` | — | Constrains `F` to callables that return nothing |
+| `<C impl Iterable<T>, T>`, for `T` | ✅ | `T` has no constraint; but no collection stores `void`, so only a custom iterator gets here |
+| `<T impl void>`, `<T ext void>` | ❌ Error in the declaration | `void` is neither a protocol nor a class |
+
+A constrained parameter therefore needs no `stored`; writing both is a compile-time error, because the second says nothing new. Inside such a function, `T` is known not to be `void`, so `ptr<T>` and `.address()` are available.
+
+The callable rows are the reason `void` is a type at all. One function serves callbacks that return a value and callbacks that do not:
 
 ```bestie
 fun <R, F impl fn() -> R> timed(label: str, f: F): R {
@@ -1002,34 +1134,27 @@ val n = timed("count", countRows)       // R = int
 timed("rebuild", rebuildIndex)          // R = void
 ```
 
-| Form | Meaning |
-| ---- | ------- |
-| `R = void` in a generic function | The callable returns nothing |
-| `void ! E` | Success with no value, or an error — `T ! E` with `T = void` |
-| `Status<void>`, for an `enum Status<T> { Active(T), Disabled(str) }` | `Active` has a zero-byte payload: `Status<void>.Active(void)` |
-| `Channel<void>` | A signal with no data: `ch.send(void)` (`std-lib/concurrency.md` §4) |
+A class can also implement a generic protocol **for** `void`. That gives `void` to the protocol as an argument, and the ordinary rule applies to the protocol's own parameter:
 
-### No Address, So No `ptr<void>`
+```bestie
+protocol Job<R> {
+    fun run(): R
+}
 
-A `void` value has no storage, so it has **no address**. That is the one limit on where `void` may go:
+class Cleanup impl Job<void> {          // ✅ Job<R> does not constrain R
+    fun run() { removeTempFiles() }     // no return type: returns void
+}
+```
 
-| Form | |
-| ---- | --- |
-| `ptr<void>`, `slice<void>`, `array<void>[N]`, `global<void>` | ❌ Compile-time error — each is defined by the address of its contents |
-| `List<void>` and any other type that keeps its elements in memory | ❌ Compile-time error, because it is built on the forms above |
-| `.address()` on a `void` field or binding | ❌ Compile-time error |
+### Using `void` Values
 
-Rules:
-
-* **There is no list of approved generics.** Any type parameter accepts `void` unless the instantiated code needs a `ptr`, `slice`, `array`, or `global` of it. The error is reported where the type argument is chosen, and names the type that needs the address.
-* A generic type that normally stores its elements may support `void` by choosing another representation with `when (sizeOf(T) == 0)` (`lang.md` §25.3). `Channel<T>` does.
-* **C's `void*` is `ptr<byte>`**, with `.cast<U>()` to view the memory as another type (`memory.md` §8.8). C uses one word for "no value" and "a pointer to anything"; Bestie keeps `void` for the first.
-* `void` implements no protocol, so it does not satisfy a constraint such as `K impl Hashable`.
 * A parameter, field, or local may have type `void`; it takes no storage. This exists for generic code. Outside it, the compiler warns: `val x = flush()` binds nothing.
-* `void ?` is valid for the same reason, and says only "present" or "absent". Write `bool` in a signature that is not generic.
-* At the C boundary, `void` is a return type only (`std-api/foreign.md` §5.1).
+* `.address()` on a `void` binding or field is a compile-time error.
+* A derived `==` skips a `void` field or payload, since two `void` values cannot differ: `Status<void>.Active(void) == Status<void>.Active(void)` is `true`.
+* `own void` and `ref void` are compile-time errors: there is nothing to free or refer to.
+* At the C boundary, `void` is a return type only (`api/foreign.md` §5.1).
 
-`void` is not `never` (`exceptions.md` §4.4). `void` has one value: the function returns, with nothing to report. `never` has none: the function does not return. That is why `void` can be a type argument and `never` cannot.
+`void` is not `never` (`exceptions.md` §4.4). `void` has one value: the function returns, with nothing to report. `never` has none: the function does not return. That is why `void` can be a type argument and `never` cannot, except as an error set: `Stream<int, never>` is a stream that cannot fail.
 
 ---
 
@@ -1040,12 +1165,12 @@ Bestie's core type surface is intentionally compact:
 * Primitive numeric values behave like zero-cost value classes
 * `bool`, `char`, and `str` expose explicit core operations only
 * `tuple`, `array<T>`, `slice<T>`, `range<T>`, `T ?`, and `T ! E` are first-class core forms, each with exactly one spelling
-* `void` is a zero-byte type with one value; it is valid as a type argument wherever no address of it is needed, and there is no `ptr<void>` (§8.5)
+* `void` is a zero-byte type with one value. A plain `<T>` accepts it; a `ptr<T>` or other storage of `T` in the declaration, an `impl` or `ext` constraint, or `stored T` refuses it. There is no `ptr<void>` (§8.5)
 * `array<T>[N]` is a C array: static length in the type, always fully initialized, flat row-major in every dimension, no decay to a pointer, and `arr.length` rather than `size()`
-* Indexing is uniform: `[i]` panics out of bounds, `[-i]` counts from the end, `[lo..hi]` slices — the same on `array<T>`, `str`, and (in std-lib) array-backed `List<T>`
+* Indexing is uniform: `[i]` panics out of bounds, `[-i]` counts from the end, `[lo..hi]` slices — the same on `array<T>`, `str`, and (in lib) array-backed `List<T>`
 * `slice<T>` is a borrowed, zero-copy view and the way to pass any-length data; owned copies are explicit (`.toList()` via `bestie.lib.collections`, or `copyFrom` into an array)
 * Conversions are explicit
 * `ptr<T>` remains isolated in `memory.md`
-* `List<T>` is a dynamic collection and lives in `bestie.lib.collections` — see `std-lib/collections.md`
+* `List<T>` is a dynamic collection and lives in `bestie.lib.collections` — see `lib/collections.md`
 
 This keeps the language small enough to reason about, while still making expressions like `5.toStr()`, `"x".isEmpty()`, `xs[-1]`, `xs[1..4]`, and `(0..10).contains(4)` feel natural and consistent.

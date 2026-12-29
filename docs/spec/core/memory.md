@@ -574,6 +574,7 @@ Rules:
 * A pointer is an address and nothing more — no hidden provenance (§8.7)
 * Explicitly raw and low-level by design — guarantees are the programmer's to uphold
 * First-class: no pointer operation requires `@trusted`; removing pointee `const` is the one marked exception (§8.8)
+* Truthful about writing: a `ptr<T>` can write, a `ptr<const T>` cannot, and no operation loses a `const` silently (§8.3, §8.8)
 
 ---
 
@@ -598,13 +599,35 @@ value.address()
 
 > `.address()` never lies about what it points to.
 
-Return type depends on mutability:
+**One rule decides the result.** If the program may assign to the place directly, `.address()` gives `ptr<T>`. If it may not, `.address()` gives `ptr<const T>`. Taking an address never adds a permission and never loses one.
 
-| Binding / value kind | Result         |
-| -------------------- | -------------- |
-| `val T` binding      | `ptr<T>`       |
-| `const T` binding    | `ptr<const T>` |
-| Runtime resource     | `ptr<const T>` |
+| Place | `.address()` |
+| ----- | ------------ |
+| `var` holding a value type — a primitive, `tuple`, `array`, `enum`, `value class`, `data class`, or another pointer | `ptr<T>` |
+| `val` holding a value type, including a parameter not declared `var` | `ptr<const T>` — the binding freezes the value (`immutability.md` §4) |
+| `const` | `ptr<const T>`, pointing into `.rodata` |
+| An object of a `class`, `open class`, or `abstract class`, whatever names it | `ptr<T>` — a `val` freezes the name, not the object |
+| An object of an `immutable class`, or an `.immutable` collection | `ptr<const T>` |
+| A field `x.f` of a value type | `ptr<F>` if `f` is `var` and `x` may be written; otherwise `ptr<const F>` |
+| An element `a[i]` of a value type | `ptr<T>` if `a[i] = v` is allowed; otherwise `ptr<const T>` |
+| `this` | `ptr<T>` in a class; `ptr<const T>` in a value kind or an `immutable class` |
+| `Atomic<T>`, alone or inside `Isolated<…>` | `ptr<Atomic<T>>`, even for a `val` — being changed is its purpose, and its operations are its only writes |
+| `foreign var` / `foreign val` | `ptr<T>` / `ptr<const T>` |
+| Runtime resource | `ptr<const T>` |
+
+```bestie
+var hits: int = 0
+val limit: int = 100
+const MAX: int = 4096
+val own user = User.new(name: "Ada")      // User is a class
+
+hits.address()         // ptr<int>
+limit.address()        // ptr<const int>
+MAX.address()          // ptr<const int> — no copy into a variable first
+user.address()         // ptr<User>
+```
+
+`.address()` needs a **place**. A literal or the result of a call has none, so `5.address()` and `f().address()` are compile-time errors: bind the value to a name first. A `const` always has one, because taking its address is what puts it in `.rodata` (`lang.md` §4.1).
 
 **`.address()` on a `T ?` place returns `ptr<T> ?`.** An absent place yields absent; a present place yields a pointer to the inner value. Absence stays absence — there is no zero address to test by hand. This is how a loop walks a chain of `own T ?` links without taking ownership of them (`fp.md` §3.5):
 
@@ -618,9 +641,7 @@ while (val n = cur) {
 
 The cursor is a raw pointer, with the usual `ptr<T>` contract: the compiler does not check that the nodes outlive it. Checking that would need a lifetime solver, which Bestie does not have (`vision.md` Rule 5). A hand-written linked structure is low-level code and reads like it; `List<T>.linked` in `bestie.lib.collections` is the checked path.
 
-A `val T` binding designates **writable storage**, so its address is a mutable `ptr<T>`. A `const T` binding designates an **immutable target**, so its address is a `ptr<const T>` — a *pointer to const*: the target can be read through it but **never mutated**. Runtime handles are read-only. Immutable class kinds (for example `data class`) always yield `ptr<const T>` regardless of the binding — see §10.1.2.
-
-> **`val` here is the binding axis, not the field axis.** The pointer's const-ness derives from the **binding** form (`val`/`var`/`const`), i.e. whether the *name* designates writable or read-only storage. This is distinct from field-level `val` immutability: a `val` *field* inside a class cannot be mutated after construction. Field-level `val` governs write permission **through the resulting pointer on a per-field basis** (see §10.1.3) — it does not change whether `.address()` returns `ptr<T>` or `ptr<const T>`. For the two axes of the `val` keyword, see `core/lang.md` §4.2.
+To let a function write a value, declare it `var` and pass its address. To let a function only read it, take a `ptr<const T>` parameter: it accepts the address of a `var`, a `val`, and a `const` alike, because a `ptr<T>` converts to `ptr<const T>` by itself (§8.6). In generic code, where `T` may be a value type or a class, a `val x: T` gives a `ptr<const T>`, which is correct for both.
 
 ---
 
@@ -632,6 +653,8 @@ Bestie has **no implicit dereferencing**. The pointee is always `p.val`. The add
 val v = p.val      // pointee
 p.val = 42         // write through (requires a writable pointee)
 ```
+
+`p.val = x` replaces a whole value, so it needs a value type. A `class` object is never replaced as a whole; it is changed through its fields and methods.
 
 **`p.val` is a place, not a copy.** `p.val.port` reads one field through the pointer, and `p.val.port = 9090` writes one field. Neither copies the whole `T`. A copy of the pointee happens only where a whole `T` is bound or passed by value — `val u = p.val` — and then the copy is visible in the source, as any other `val` copy is (§6.1).
 
@@ -653,9 +676,12 @@ C splits const across the pointer and the pointee (`int *`, `int * const`, `cons
 | `const int * p` | `var p: ptr<const int>` | yes | no |
 | `const int * const p` | `val p: ptr<const int>` | no | no |
 
-A `const` binding of a pointer is a compile-time-constant address (`const p: ptr<int> = …`) and therefore also non-rebindable; `.address()` of that binding yields `ptr<const ptr<int>>` (§8.3, §8.6).
+A `const` binding of a pointer is an address fixed at compile time: `const P: ptr<int> = ptr<int>.fromAddr(0x2000_0000)` (§8.7). Like `val`, it cannot be rebound, and it says nothing about the pointee.
 
 ```bestie
+var x = 0
+var y = 0
+
 var p: ptr<int> = x.address()
 p = y.address()     // ✅ rebind — var
 p.val = 1           // ✅ write through — ptr<int>
@@ -673,7 +699,7 @@ s = y.address()     // ❌
 s.val = 1           // ❌
 ```
 
-Dropping pointee `const` (`ptr<const T>` → `ptr<T>`) requires `@trusted`. Adding `const` is always allowed (§8.8). Nested pointers apply `const` at each level independently (§8.6).
+Adding pointee `const` is implicit. Dropping it requires `@trusted` (§8.8). Nested pointers apply `const` at each level independently (§8.6).
 
 `val p: ptr<T>` freezes only the **binding**. It does not make the pointee read-only — that is `ptr<const T>`. There is no deeper per-binding freeze; `immutable` applies to types, not bindings (`immutability.md` §2, §8).
 
@@ -687,7 +713,7 @@ Dropping pointee `const` (`ptr<const T>` → `ptr<T>`) requires `@trusted`. Addi
 | `p.addr` | the address `p` holds (C's pointer value) | `uint` |
 | `p.toStr()` | that address as text | `str` |
 | `"${p}"` | interpolation uses `toStr()` — the address, not the pointee | `str` |
-| `p.address()` | pointer **to `p`'s own slot** (C `&p`) | `ptr<ptr<T>>` |
+| `p.address()` | pointer **to `p`'s own slot** (C `&p`) | `ptr<ptr<T>>` for a `var p`, `ptr<const ptr<T>>` for a `val p` |
 
 `uint` is pointer-sized (`uintptr_t` — `lang.md` §5.1). `p.addr` is the raw address word: usable in hex logs, FFI, and integer address math. It does not dereference and does not allocate.
 
@@ -781,7 +807,7 @@ Rules:
 
 * `p.toSlice(n)` states that `n` elements of `T` start at `p`. The compiler cannot check this, as it cannot check a C length. Every access through the slice is bounds-checked against `n`.
 * `n` must not be negative; `n == 0` gives an empty slice.
-* A `slice<var T>` is exclusive (`types.md` §6): while it is live, no other path may write the same elements. `toSlice` on memory that another thread or process writes concurrently breaks that promise — use the pointer and `Atomic<T>` there instead (`std-api/ipc.md` §8.3).
+* A `slice<var T>` is exclusive (`types.md` §6): while it is live, no other path may write the same elements. `toSlice` on memory that another thread or process writes concurrently breaks that promise — use the pointer and `Atomic<T>` there instead (`api/ipc.md` §8.3).
 * `s.base()` is the address of element 0. On an empty slice it is a non-zero address aligned to `alignOf(T)`, which must not be read or written through.
 
 ---
@@ -802,7 +828,7 @@ A `ptr<T>` can point to any `T`, including another pointer. `ptr<ptr<T>>` is **n
 **Dereferencing is explicit at every level** — Bestie never chases multiple hops implicitly:
 
 ```bestie
-val p:  ptr<int>      = x.address()
+var p:  ptr<int>      = x.address()     // var: the slot p may be written
 val pp: ptr<ptr<int>> = p.address()
 
 val inner: ptr<int> = pp.val         // one hop  → the stored pointer
@@ -812,15 +838,25 @@ pp.val.val = 42     // write through to the int   — requires the int level non
 pp.val     = q      // rebind the inner pointer    — requires the outer level non-const
 ```
 
-**`.address()` needs no new rule** — the §10.1.2 binding rules apply with `T = ptr<...>`:
+**`.address()` needs no new rule** — a pointer is a value type, so §8.3 applies with `T = ptr<...>`:
 
 ```bestie
-val p: ptr<int>   = ...
-val pp = p.address()     // ptr<ptr<int>>          (val binding → writable slot)
+var p: ptr<int> = ...
+val pp = p.address()     // ptr<ptr<int>>          (var → writable slot)
 
-const c: ptr<int> = ...
-val cc = c.address()     // ptr<const ptr<int>>    (const binding → read-only slot)
+val c: ptr<int> = ...
+val cc = c.address()     // ptr<const ptr<int>>    (val → read-only slot, writable int)
 ```
+
+**Adding `const` is implicit, from the outside in.** `ptr<T>` converts to `ptr<const T>` with nothing written. A deeper level may gain `const` only when every level outside it is `const` too:
+
+| From `ptr<ptr<T>>` to | |
+| --------------------- | --- |
+| `ptr<const ptr<T>>` | ✅ |
+| `ptr<const ptr<const T>>` | ✅ |
+| `ptr<ptr<const T>>` | ❌ Compile-time error |
+
+The last form is refused because it would let a program store the address of a `const` in the slot and then write through the original pointer. C and C++ programmers know the same rule for `const T**`.
 
 **Pointer arithmetic** on a `ptr<ptr<T>>` strides by one machine word (`strideOf(ptr<T>)`), since the elements are pointers.
 
@@ -840,22 +876,30 @@ val same = (p == q)      // true iff p and q hold the same address
 
 **The zero address.** Bestie has no `null` (see `fp.md` §4). **A `ptr<T>` is never the zero address.** This is part of the type, like `own T`: every pointer from `.address()` targets live storage, and every other way to make a pointer checks for zero or cannot produce it. A pointer that may be missing is `ptr<T> ?`, and zero is how it stores absent — one word, the same bits as a C pointer that may be `NULL` (`memory-layout.md` §11). There is no zero test on `ptr<T>`, because there is nothing to test.
 
-**From an integer — `ptr<T>.fromAddr(u)`.** An address that does not come from a Bestie value — a device register, a symbol from a linker script, an address a kernel or loader hands over — becomes a pointer with:
+**From an integer — `ptr<T>.fromAddr(u)`.** An address that does not come from a Bestie value — a fixed location on a board, an address a kernel or loader hands over — becomes a pointer with `fromAddr`. Whether zero must be handled depends on when the address is known, the same split as for range-constrained types (`lang.md` §6.2):
+
+| `u` is | Result | Zero |
+| ------ | ------ | ---- |
+| a compile-time constant | `ptr<T>` | Compile-time error |
+| known at run time | `ptr<T> ?` | Absent |
 
 ```bestie
-fun ptr<T>.fromAddr(u: uint): ptr<T> ?      // zero gives absent
+const BOOT_INFO_ADDR: uint = 0x0009_0000
+const BOOT_INFO: ptr<const BootInfo> = ptr<const BootInfo>.fromAddr(BOOT_INFO_ADDR)   // nothing to unwrap
+
+fun attach(u: uint): void ! BootError {
+    val table = ptr<PageTable>.fromAddr(u) ?: return BootError.NoPageTable            // u may be zero
+    install(table)
+}
 ```
 
-```bestie
-const UART_BASE: uint = 0x4000_1000
-val uart = ptr<UartRegs>.fromAddr(UART_BASE) ?: panic("UART_BASE is zero")
-```
+A pointer made from a constant address is itself a compile-time constant, so it may be a `const` (`lang.md` §4.1). The address of a function or a module-level `val` is fixed later, by the linker; it may initialize a module-level `val`, but not a `const` (`freestanding.md` §6.2). Device registers need volatile access, which a plain `ptr<T>` does not give: map them as an `MmioRegion<T>` (`api/memory.md` §5).
 
-`fromAddr` is the inverse of `p.addr` (§8.4.2): `ptr<T>.fromAddr(p.addr)` is `p`. When `u` is a non-zero compile-time constant, the compiler knows the result is present and emits no check. `fromAddr` is an ordinary call; whether the address holds a `T` is the programmer's to uphold, as with every `ptr<T>`.
+`fromAddr` is the inverse of `p.addr` (§8.4.2): `ptr<T>.fromAddr(p.addr)` gives `p` back, as a present `ptr<T> ?`. It is an ordinary call; whether the address holds a `T` is the programmer's to uphold, as with every `ptr<T>`.
 
 **A pointer is an address.** Bestie has no provenance model. Two pointers with the same address designate the same memory, however each was made; turning a pointer into an integer and back (`p.addr`, `fromAddr`) loses nothing. The optimizer takes aliasing facts only from what the language states — `own`, `val`, `const`, exclusive slices — never from guessing where a `ptr<T>` came from (`compiler/codegen-advantages.md` §2.1).
 
-**At the C boundary.** A C pointer that may be `NULL` is declared `ptr<T> ?` — in a `foreign fun` signature and in a `@repr(C)` field alike — and the bits pass through unchanged (`std-api/foreign.md` §8). A `foreign` declaration that says `ptr<T>` where C can produce `NULL` is a wrong declaration, like any other wrong `foreign` type.
+**At the C boundary.** A C pointer that may be `NULL` is declared `ptr<T> ?` — in a `foreign fun` signature and in a `@repr(C)` field alike — and the bits pass through unchanged (`api/foreign.md` §8). A `foreign` declaration that says `ptr<T>` where C can produce `NULL` is a wrong declaration, like any other wrong `foreign` type.
 
 ---
 
@@ -873,9 +917,11 @@ Rules:
 * `cast<U>()` changes only the pointee type — the address value is unchanged. It performs **no conversion** of the pointed-to bytes (unlike numeric `as` conversion in `types.md` §2.1).
 * Casting to `ptr<byte>` is always permitted (every type is byte-addressable). `byte`-level access is the canonical way to inspect raw storage.
 * **There is no `ptr<void>`.** A pointer to memory of unknown type — C's `void*` — is `ptr<byte>`, cast to the real type before use. A `void` value has no storage, so nothing has that address (`types.md` §8.5).
-* **Atomic access to existing memory** is a cast: `p.cast<Atomic<T>>()`. `Atomic<T>` has the size of `T` (`std-lib/concurrency.md` §5), so this reaches a word that C code or another process laid out as a plain `T`. Its alignment may be stricter than `T`'s, so test with `p.isAligned<Atomic<T>>()` when the address is not known to satisfy it.
+* **Atomic access to existing memory** is a cast: `p.cast<Atomic<T>>()`. `Atomic<T>` has the size of `T` (`lib/concurrency.md` §5), so this reaches a word that C code or another process laid out as a plain `T`. Its alignment may be stricter than `T`'s, so test with `p.isAligned<Atomic<T>>()` when the address is not known to satisfy it.
 * Casting **to a stricter alignment** than the address satisfies is undefined on access; alignment is the programmer's responsibility. The required alignment of `T` is compile-time known, and `p.isAligned<U>(): bool` tests an address before a stricter cast.
-* **Removing `const`** (`ptr<const T>` → `ptr<T>`) is a const violation and is permitted **only under `@trusted`**. Adding `const` is always allowed.
+* **A cast keeps `const`.** On a `ptr<const T>`, `cast<U>()` gives `ptr<const U>`. So do `offset`, `toSlice`, and every other operation that makes a pointer or a view from a pointer: none of them drops a `const`.
+* **Removing `const`** is written out: `@trusted (p as ptr<T>)` on a `ptr<const T>`. Without `@trusted` it is a compile-time error. Ordinary code never needs it. It exists for memory that really is writable but arrived through a read-only type. Writing through it to a `const`, to a `val` of a value type, or to an `immutable` object is undefined behavior, because the compiler relies on those never changing.
+* **C declarations that forgot `const`** need no cast. When a C function only reads its argument, declare the parameter `ptr<const T>` in the `foreign fun`, whatever the header says (`api/foreign.md` §4.1).
 * A reinterpret cast between unrelated pointee types is not, by itself, a compile-time error — it is the explicit low-level boundary — but statically provable misuse (e.g., access beyond a known size) is still rejected per §8.5.
 
 ---
@@ -899,7 +945,7 @@ val cb: foreign fn(int32) -> void = onSignalC
 
 Rules:
 
-* A function pointer is never the zero address. A pointer that may be absent is `fn(P) -> R ?` or `foreign fn(P) -> R ?`, still one word — C `NULL` maps to `absent` (`std-api/foreign.md` §8).
+* A function pointer is never the zero address. A pointer that may be absent is `fn(P) -> R ?` or `foreign fn(P) -> R ?`, still one word — C `NULL` maps to `absent` (`api/foreign.md` §8).
 * `f.addr` is the address word as a `uint`, as `p.addr` is for a `ptr<T>` (§8.4.2). `==` and `!=` compare code addresses.
 * Code is never written through a function pointer, and a function pointer has no `.val`, `.offset`, or `.cast`.
 * Calling a `foreign fn` is a foreign call: the compiler trusts its declared type, as it trusts a `foreign fun` declaration.
@@ -918,12 +964,14 @@ class Server { var port: int; val name: str }
 val own s = Server.new(port: 8080, name: "prod")
 val pp: ptr<int> = s.port.address()      // interior pointer at the port field's offset
 pp.val = 9090                             // ✅ port is var
+
+val np = s.name.address()                 // ptr<const str> — name is val
 ```
 
 Rules:
 
 * The result points at the field's storage slot, at the **compiler-chosen** offset of that field within the packed object (`memory-layout.md` §4). The offset is compile-time known for a given compiler and type; it is **not** the source declaration index.
-* Const-ness follows the same two-axis rule as any other address: the **binding** axis sets the pointer's base const-ness (§10.1.2) and the **field**'s own `val`/`var` governs write-through (§10.1.3). A pointer to a `val` field rejects writes even when the pointer is non-const; a pointer derived from a `const` binding is `ptr<const _>`.
+* Const-ness follows §8.3: a pointer to a `val` field is a `ptr<const F>`, and so is a pointer to any field reached through a `ptr<const T>`. The type carries the restriction, so it still holds after the pointer is passed to another function.
 * An interior pointer is valid only while the enclosing object is alive and not moved. If the object is freed or moved, the interior pointer dangles — programmer responsibility, identical to the ephemeral-address rule for value types (§10.1.2, §10.1.5).
 * Interior pointers into a `value class` or other stack/inline value are ephemeral and must not be returned, stored, or sent across threads (§10.1.5).
 * Pointer arithmetic from an interior pointer walks **in-memory** adjacency after packing, not source order. The compiler accepts compile-time-provable in-bounds offsets and rejects provable out-of-bounds (§8.5). Everything else is the programmer's responsibility.
@@ -936,20 +984,20 @@ Every operation available on a `ptr<T>` value, in one place. This is the authori
 
 | Operation | Result | Section | Notes |
 | --------- | ------ | ------- | ----- |
-| `x.address()` | `ptr<T>` / `ptr<const T>` | §8.3 | Pointer to a value. Const-ness per binding. On a `T ?` place, `ptr<T> ?`. |
-| `ptr<T>.fromAddr(u)` | `ptr<T> ?` | §8.7 | Integer address to pointer. Zero gives absent; a non-zero constant needs no check. |
+| `x.address()` | `ptr<T>` / `ptr<const T>` | §8.3 | Pointer to a value. Writable exactly when the place is. On a `T ?` place, `ptr<T> ?`. |
+| `ptr<T>.fromAddr(u)` | `ptr<T>` for a constant `u`; `ptr<T> ?` otherwise | §8.7 | Integer address to pointer. A zero constant is a compile-time error; a run-time zero gives absent. |
 | `s.base()` | `ptr<T>` / `ptr<const T>` | §8.5.2 | First element of a slice. |
 | `p.val` | `T` | §8.4 | Dereference (read). A place: `p.val.f` reads one field, no copy of `T`. On `ptr<const T>`, read-only. |
-| `p.val = x` | — | §8.4 | Dereference (write). Forbidden on `ptr<const T>` and on `val` fields (§10.1.3). |
+| `p.val = x`, `p.val.f = x` | — | §8.4 | Write the whole value, or one field. Forbidden on `ptr<const T>` and on `val` fields (§10.1.3). |
 | `p.readUnaligned()` | `T` | §8.4.3 | Read at any address. |
 | `p.writeUnaligned(x)` | — | §8.4.3 | Write at any address. Forbidden on `ptr<const T>`. |
 | `p.addr` | `uint` | §8.4.2 | The address word `p` holds. Not a dereference. Valid on `ptr<const T>`. Inverse of `fromAddr`. |
 | `p.toStr()` | `str` | §8.4.2 | Hex address (`0x…`), width = `target.bits`. Interpolation of `p` uses this. |
-| `p.address()` | `ptr<ptr<T>>` | §8.6 | Address of the pointer's own storage slot. Const-ness per binding (§10.1.2). |
+| `p.address()` | `ptr<ptr<T>>` / `ptr<const ptr<T>>` | §8.6 | Address of the pointer's own storage slot: writable for a `var p`, read-only for a `val p`. |
 | `p.offset(n)` | `ptr<T>` | §8.5 | Pointer arithmetic in elements; strides by `strideOf(T)` (`memory-layout.md` §3). Negative `n` moves back. Provable OOB is a compile error. |
 | `p.distanceFrom(base)` | `int` | §8.5 | Element count from `base` to `p` (C `p - base`). Meaningful only within one allocation. |
 | `p.toSlice(n)` | `slice<var T>` / `slice<T>` | §8.5.2 | `n` elements starting at `p`; bounds-checked from then on. |
-| `p.cast<U>()` | `ptr<U>` | §8.8 | Reinterpret pointee type; address unchanged, no byte conversion. `cast<Atomic<T>>()` gives atomic access. |
+| `p.cast<U>()` | `ptr<U>` / `ptr<const U>` | §8.8 | Reinterpret pointee type; address unchanged, no byte conversion, `const` kept. `cast<Atomic<T>>()` gives atomic access. |
 | `p.toCode<F>()` | `F` | §8.9 | Reinterpret the address as a `foreign fn` type `F`. |
 | `p.isAligned<U>()` | `bool` | §8.8 | True if the address satisfies `U`'s alignment. |
 | `a == b`, `a != b` | `bool` | §8.7 | Address equality. A pointer is its address; there is no provenance. |
@@ -959,9 +1007,9 @@ There is no zero test: a `ptr<T>` is never zero, and a pointer that may be missi
 
 Const and provenance rules:
 
-* `cast<U>()` that **removes `const`** (`ptr<const T>` → `ptr<T>`) requires `@trusted`; adding `const` is always allowed.
+* No operation in this table removes `const`: applied to a `ptr<const T>`, each one that yields a pointer or a slice yields the read-only form. Only `@trusted (p as ptr<T>)` removes it. Adding `const` is implicit (§8.6).
 * No operation in this table allocates, frees, or transfers ownership — `ptr<T>` is pure indirection (§4.2). Freeing is always an explicit, separate call by whatever owns the memory.
-* `copy(p)` / `deepCopy(p)` both duplicate the **address only** — raw pointers are not followed (see `std-lib/utils.md`).
+* `copy(p)` / `deepCopy(p)` both duplicate the **address only** — raw pointers are not followed (see `lib/utils.md`).
 
 ---
 
@@ -1090,44 +1138,30 @@ For fields whose type is a value type (`value class`, `data class`, `enum`, prim
 
 ### 10.1.2 `.address()` Return Type Rules
 
-`.address()` returns a pointer to the **language-level memory representation** of the value. The const-ness of the returned pointer is determined by two rules applied in order:
+§8.3 gives the rule: the pointer can write exactly when the program could write the place directly. Applied to the class kinds:
 
-**Rule 1 — Class kind immutability is absolute:**
+| Kind | Bound with `var` | Bound with `val` |
+| ---- | ---------------- | ---------------- |
+| `class`, `open class`, `abstract class` | `ptr<T>` | `ptr<T>` — the object is not the binding |
+| `immutable class` | `ptr<const T>` | `ptr<const T>` |
+| `value class`, `data class`, `enum` | `ptr<T>` | `ptr<const T>` |
 
-| Class kind | `.address()` always returns |
-| ---------- | --------------------------- |
-| `data class` | `ptr<const T>` — regardless of binding mutability. Deep immutability is a type-level guarantee. |
-| `value class` with all `val` fields | `ptr<const T>` |
-| `value class` with any `var` field | Follows Rule 2 |
-| `class`, `open class`, `abstract class` | Follows Rule 2 |
-| `enum` | `ptr<const T>` — enums are value types; tag and payload are not mutated through pointers |
-
-**Rule 2 — Binding mutability determines const-ness for mutable types:**
-
-The const-ness of the returned pointer reflects whether the target may be mutated. A `val T` binding yields `ptr<T>` — the address of writable storage. A `const T` binding yields `ptr<const T>` — a pointer to const, through which the target cannot be mutated. `var T` and `own T` likewise yield `ptr<T>`.
-
-> **Binding axis vs. field axis.** Rule 2 reads the **binding** form (`val`/`var`/`const`) — the `val` here means "the binding cannot be rebound," not "the field cannot be mutated." It governs the *pointer's* const-ness only. Field-level `val` is a separate concept: it controls which fields may be written *through* the resulting pointer, per field, and is applied in §10.1.3. A non-const `ptr<T>` can still refuse a write to a `val` field.
-
-| Binding | `.address()` returns |
-| ------- | -------------------- |
-| `val T` | `ptr<T>` — address of writable storage |
-| `var T` | `ptr<T>` |
-| `const T` | `ptr<const T>` — pointer to const; the target cannot be mutated through it |
-| `own T` (heap-allocated class) | `ptr<T>` — owner has full access |
+A `ptr<T>` to a `data class` or an `enum` can replace the **whole value**, as assigning to the `var` can. It cannot change one field: those are `val`, and §10.1.3 applies.
 
 ```bestie
 // class — own binding → mutable pointer
 val own user = User.new()
 val p1 = user.address()          // ptr<User>
 
-// class — const own is not a thing; use ptr<const User> to pass read-only
-fun inspect(u: ptr<const User>) {
-    val p6 = u                   // already a pointer
-}
+// class — to pass it read-only, take a ptr<const User>; ptr<User> converts
+fun inspect(u: ptr<const User>) { ... }
+inspect(p1)
 
-// data class — always const regardless of binding
+// data class — the binding decides, as for every value type
 var dt: DateTime = DateTime.new(...)
-val p4 = dt.address()            // ptr<const DateTime>  — var binding but data class is immutable
+val p4 = dt.address()            // ptr<DateTime>
+val at: DateTime = DateTime.new(...)
+val p6 = at.address()            // ptr<const DateTime>
 
 // value class — var binding → mutable pointer
 var pt: Point = Point.new(1, 2)
@@ -1162,20 +1196,37 @@ p.val.name = "dev"   // ❌ compile-time error — name is val
 **Rule: `ptr<const T>` forbids all mutation through the pointer, regardless of field mutability.**
 
 ```bestie
-val s2: Server = ...
-val p2: ptr<const Server> = s2.address()
+val p2: ptr<const Server> = p      // adding const is implicit
 
 p2.val.port = 9090   // ❌ compile-time error — ptr<const T> forbids all writes
 ```
 
-**`data class` through `ptr<T>`:** Because all `data class` fields are implicitly `val`, even a `ptr<DataClass>` (non-const) cannot mutate any field — all field assignments are rejected at compile time. The const-ness of the pointer is effectively irrelevant for data classes; both `ptr<T>` and `ptr<const T>` give read-only access.
+**`data class` through `ptr<T>`:** every field of a `data class` is `val`, so no field can be written through any pointer. A `ptr<T>` can still replace the whole value:
 
 ```bestie
 var dt: DateTime = DateTime.new(...)
-val p: ptr<DateTime> = dt.address()    // ptr<DateTime>, not ptr<const DateTime>
+val p: ptr<DateTime> = dt.address()
 
-p.val.date = Date.new(...)      // ❌ compile-time error — date is val in data class
+p.val.date = Date.new(...)      // ❌ compile-time error — date is val in a data class
+p.val = DateTime.new(...)       // ✅ the same as dt = DateTime.new(...)
 ```
+
+**Methods follow the same rule.** A method that writes a field of `this`, directly or by calling another method that does, needs a receiver that may be written. Calling it through a `ptr<const T>`, or on a `val` of a `value class`, is a compile-time error that names the field it writes. Nothing is annotated: the compiler reads it from the method body, since dependencies are compiled from source (`modules-and-packaging.md` §13.2). For a `virtual` method, one overriding method that writes is enough.
+
+```bestie
+class Server {
+    var port: int
+    fun label(): str = "server:${this.port}"
+    fun moveTo(p: int) { this.port = p }
+}
+
+fun show(s: ptr<const Server>) {
+    println(s.val.label())       // ✅ only reads
+    s.val.moveTo(81)             // ❌ compile-time error — moveTo writes 'port'
+}
+```
+
+`const` is shallow, as in C (`immutability.md` §2). It covers the value the pointer reaches, including its inline fields. An object that a `class`-typed field refers to is a separate object, with its own rule. For protection all the way down, use an `immutable class`.
 
 **`virtual` type word and sealed tag:** The hidden 32-bit type word at offset 0 of a `virtual` hierarchy object, and the tag of a sealed hierarchy (`memory-layout.md` §7–§8), are **never user-accessible**. They do not appear as field names, cannot be read, and cannot be overwritten through any typed pointer, including `ptr<OpenClass>`. Overwriting them through `ptr<byte>` and raw offsets is possible (it is raw, low-level code) but is the programmer's exclusive responsibility.
 
@@ -1204,7 +1255,7 @@ The concrete type must be statically known at the point of assignment. This mean
 
 ```bestie
 val p: Printable = circle
-val addr = p.address()   // ptr<const Circle> — concrete type is known at compile time
+val addr = p.address()   // ptr<Circle> — Circle is a class, and the concrete type is known at compile time
 ```
 
 **Dynamic dispatch via `virtual`:**
@@ -1288,7 +1339,7 @@ val q = deepCopy(o)  // ✅ new container; each User deep-copied
 val r = copy(o)      // ❌ forbidden — would duplicate ownership of elements
 ```
 
-Duplication semantics are defined in full in `std-lib/utils.md` §7. Note that for `List<ptr<T>>`, `copy()` produces a new buffer holding the **same addresses** — the container is duplicated, the pointees are aliased, because `ptr<T>` carries no ownership (§4.2).
+Duplication semantics are defined in full in `lib/utils.md` §7. Note that for `List<ptr<T>>`, `copy()` produces a new buffer holding the **same addresses** — the container is duplicated, the pointees are aliased, because `ptr<T>` carries no ownership (§4.2).
 
 ---
 
@@ -1324,11 +1375,11 @@ Consequences, all in the explicit low-level domain:
 * **Copying aliases.** `val b = a` on a `List<ptr<T>>` is a shallow copy: `a` and `b` hold the **same addresses**. This is permitted (unlike `List<own T>`, which is move-only — §11.2) and is intentional — it matches C-style pointer arrays. The programmer must not free through one alias while the other is still in use.
 
 ```bestie
-val arr: array<ptr<Node>>[4] = ...
+var arr: array<ptr<Node>>[4] = ...
 
 val n0: ptr<Node> = arr[0]      // a copy of the stored address
 arr[0].val.value = 9            // write through to the pointee (ptr non-const)
-arr[0] = other                  // replace the stored pointer (container mutable)
+arr[0] = other                  // replace the stored pointer (arr is var)
 ```
 
 **Concurrency.** A container of `ptr<T>` shared across threads is programmer-owned: the compiler provides no data-race protection on raw pointers (§14), unlike `own` / `ref` element containers. The `concurrent` variant guards only the container's own structure; the pointees remain unguarded.
@@ -1365,10 +1416,10 @@ The compiler **does** enforce:
 The compiler **does not** enforce:
 
 * That a `ref` field still points at a live object — programmer responsibility
-* That a `ptr<T>` is non-null, in-bounds, or still valid — programmer responsibility
+* That a `ptr<T>` is in-bounds or still valid — programmer responsibility (it is never the zero address, §8.7)
 * Aliasing of two `ptr<T>` to the same object — programmer responsibility, same as C
 
-`slice<T>` and `fn[](P) -> R` are the two fat views with a compiler-checked lifetime, and they follow one set of rules: neither can be stored, and neither can outlive what it views. Everything else that needs "look at this object without owning it" at a call boundary is `ptr<T>` — raw, explicit, programmer-owned.
+`slice<T>` and `fn[](P) -> R` are the two fat views with a compiler-checked lifetime, and they follow one set of rules: neither can be stored, and neither can outlive what it views. A tuple, a lambda, or a generic `value class` that holds one is itself a view and follows the same rules (`types.md` §6). Everything else that needs "look at this object without owning it" at a call boundary is `ptr<T>` — raw, explicit, programmer-owned.
 
 This is not as strict as Rust’s exclusive `&mut` model. It is safer than C on the `own` axis (no use-after-move, no forgotten `free` in safe ownership code) and as explicit as C on the `ptr` axis.
 

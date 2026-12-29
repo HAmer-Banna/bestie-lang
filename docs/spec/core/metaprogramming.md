@@ -205,7 +205,7 @@ A processor body is evaluated by the compiler, never compiled into the program:
 * It may use core and `bestie.lib` (collections, strings, format, regex). It may not use `bestie.api`, so it cannot touch files, sockets, processes, the clock, or the environment.
 * It may not use `ptr` arithmetic, `foreign`, `asm`, or `@trusted`.
 * Memory comes from an arena owned by the compiler and released after the processor returns.
-* It runs under a **step budget**. The default is generous for code generation and fixed by the toolchain. A project may raise it in its manifest (`processor-budget` in `[project]`, `std-tools/package-manager.md` §4.1); a dependency cannot raise it for the project that uses it.
+* It runs under a **step budget**. The default is generous for code generation and fixed by the toolchain. A project may raise it in its manifest (`processor-budget` in `[project]`, `tools/package-manager.md` §4.1); a dependency cannot raise it for the project that uses it.
 * It sees **declarations**, never function bodies. Editing a function body therefore never re-runs a processor.
 
 ### 3.5 Caching and Incremental Builds
@@ -219,7 +219,7 @@ Generated source is placed in the module as if it were a file named `<module>/@g
 * **`bestie expand <file or declaration>`** prints the generated source for a file or a single declaration.
 * Compile errors inside generated code show the generated line and the user annotation that produced it.
 * `bestie build` writes the generated files under `build/generated/`, so debuggers and editors open them like any other source.
-* Generated code is not committed. It is a deterministic function of committed code, cached like any other build output. (Explicit generators that read external input — a `.proto` file, an OpenAPI document — remain `bestie task` steps whose output is committed, `std-tools/package-manager.md` §4.7.)
+* Generated code is not committed. It is a deterministic function of committed code, cached like any other build output. (Explicit generators that read external input — a `.proto` file, an OpenAPI document — remain `bestie task` steps whose output is committed, `tools/package-manager.md` §4.7.)
 
 ---
 
@@ -238,11 +238,11 @@ The processor emits a `value class PermSet` over a `uint8` with `contains`, `wit
 
 ### 4.2 Backend — Routing
 
-`bestie.framework.web` (`std-framework/web.md`) uses both tiers. An aggregate processor reads every `@Get`/`@Post` method in the module and emits one dispatch function per route plus a router built from a constant table. Tier 1 decodes each `@Body` parameter. A missing path parameter is reported at the user's annotation, at compile time.
+The example web framework (`effective-bestie/examples/web.md`) uses both tiers. An aggregate processor reads every `@Get`/`@Post` method in the module and emits one dispatch function per route plus a router built from a constant table. Tier 1 decodes each `@Body` parameter. A missing path parameter is reported at the user's annotation, at compile time.
 
 ### 4.3 Library — Serialization
 
-`bestie.lib.format` derives `Serializer<T>` and `Parser<T>` with Tier 1 alone (`std-lib/format.md` §11.2). No source is generated, and `json.serialize(user)` compiles to direct field writes.
+`bestie.lib.format` derives `Serializer<T>` and `Parser<T>` with Tier 1 alone (`lib/format.md` §11.2). No source is generated, and `json.serialize(user)` compiles to direct field writes.
 
 ---
 
@@ -264,4 +264,4 @@ The processor emits a `value class PermSet` over a `uint8` with `contains`, `wit
 * **Tier 1** — `reflect<T>()` and `for (const …)` let generic code read fields, methods, and annotations and compile to direct code.
 * **Tier 2** — `processor fun` generates new declarations from annotations: per declaration, or once per module for aggregates.
 * Both are Bestie, pure, bounded, cached, and visible. They only add code; they never change what the user wrote.
-* This is how frameworks are built on Bestie — by the standard project and by anyone else, with the same power.
+* This is how frameworks are built on Bestie: Bestie ships none of its own, and anyone can build one. Worked examples are in `effective-bestie/examples`.
